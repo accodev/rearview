@@ -177,6 +177,22 @@ test('red, yellow and green highlight words are bold; level words, durations and
   assert.deepEqual(of('http://a.io'), { text: 'http://a.io', underline: true })
 })
 
+test('a highlight is taken from the uncut line: a word cut short stays plain', () => {
+  const row = (text: string, width: number) => {
+    const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text }] }
+    return runs(streamLines(v, width, markStyle)[2]!)
+  }
+  // 6 columns drop the time and the tag and cut the message to `error…`.
+  const cutRuns = row('errorHandlerFactory', 6)
+  assert.equal(cutRuns.map((r) => r.text).join(''), 'error…')
+  assert.equal(cutRuns.some((r) => r.tone === 'err'), false)
+  assert.equal(row('error at x', 30).find((r) => r.text === 'error')?.tone, 'err')
+  // A 1 MB line reads only its shown part.
+  const t0 = Date.now()
+  row('error '.repeat(200_000), 80)
+  assert.ok(Date.now() - t0 < 500)
+})
+
 test('markStyle lines turn back into runs with their tones and sources', () => {
   assert.deepEqual(runs(markStyle.bold('a') + 'b' + markStyle.fg('crt', 'C') + markStyle.source(4, 'dev')), [
     { text: 'a', bold: true }, { text: 'b' }, { text: 'C', tone: 'crt' }, { text: 'dev', source: 4 },

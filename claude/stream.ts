@@ -127,6 +127,7 @@ const MARKED = [
   new RegExp(`(?<=\\blevel=["']?)(${NAMES})(?![A-Za-z0-9_])`, 'i'),
   new RegExp(`^\\s*(${NAMES})(?=:)`, 'i'),
 ]
+const BARE_WORD = new RegExp(`^(?:${NAMES})$`)
 const LEVELS: Record<string, Level> = {
   dbg: 'dbg', debug: 'dbg', inf: 'inf', info: 'inf', wrn: 'wrn', warn: 'wrn', warning: 'wrn',
   err: 'err', error: 'err', crt: 'crt', crit: 'crt', critical: 'crt', fatal: 'crt',
@@ -145,12 +146,16 @@ export type Highlight = { index: number; length: number; mark: Mark; bold?: bool
 // Words a tool prints that say how it went. Whole words only: a match needs no letter, digit or _ on
 // either side, so `errorHandler`, `warnings` and `unready` stay plain; `AssertionError` is one word
 // ending in Error and matches whole.
-const W = '(?<![A-Za-z0-9_])'
-const E = '(?![A-Za-z0-9_])'
+// Inside a path or a flag a word names a file or an option (`src/utils/warn.ts`, `--fail-on-warn`,
+// `ready-check`), so a `/`, `.` or `-` before it, or a `-` or a `/`/`.` plus a word character after
+// it, keeps it plain. A symbol needs no letter or digit beside it: `1920×1080` stays plain.
+const W = '(?<![A-Za-z0-9_/.-])'
+const E = '(?![A-Za-z0-9_-]|[./][A-Za-z0-9_])'
+const S = (chars: string) => `(?<![A-Za-z0-9])[${chars}](?![A-Za-z0-9])`
 const HIGHLIGHTS: [RegExp, Mark][] = [
-  [new RegExp(`${W}(?:error|Error|failed|FAIL|[A-Za-z0-9_]*Error|TS\\d{4})${E}|${W}ERR!|[✗×]`, 'g'), 'err'],
+  [new RegExp(`${W}(?:error|Error|failed|FAIL|FAILED|failure|[A-Za-z0-9_]*Error|TS\\d{4})${E}|${W}ERR!|${S('✗×')}`, 'g'), 'err'],
   [new RegExp(`${W}(?:warn|warning|WARN|deprecated)${E}`, 'g'), 'wrn'],
-  [new RegExp(`${W}(?:PASS|passed|ready)${E}|✓`, 'g'), 'inf'],
+  [new RegExp(`${W}(?:PASS|passed|ready|success|succeeded|SUCCESS)${E}|${S('✓')}`, 'g'), 'inf'],
   // Not the tail of a version: `v1.0.6s` has a dot before `6s`.
   [new RegExp(`(?<![A-Za-z0-9_.])\\d+(?:\\.\\d+)?\\s?m?s${E}`, 'g'), 'dim'],
   [/https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]/g, 'url'],
@@ -164,6 +169,8 @@ export function highlights(line: string): Highlight[] {
   if (lv) out.push({ index: lv.index, length: lv.length, mark: lv.level })
   for (const [re, mark] of HIGHLIGHTS) {
     for (const m of line.matchAll(re)) {
+      // A bare level word is levelOf's: a second `WARN` draws as the first, not bold.
+      if (BARE_WORD.test(m[0])) continue
       const a = m.index
       const b = a + m[0].length
       if (b > a && !out.some((h) => a < h.index + h.length && h.index < b)) out.push({ index: a, length: b - a, mark, ...(mark === 'err' || mark === 'wrn' || mark === 'inf' ? { bold: true } : {}) })
@@ -195,13 +202,19 @@ export function nextColor(sources: readonly { color: number }[]): number {
   return sources.length % SOURCE_COLORS
 }
 
+const HIGHLIGHT_MARGIN = 256
+
 function message(e: Entry, style: Style, width: number, w: Measure): string {
   if (e.kind === 'end') return style.fg('dim', cut(e.text, width, w))
   const text = cut(e.kind === 'tool' ? `→ ${e.text}` : e.text, width, w)
   if (e.kind !== 'line') return text
+  // Spans come from the uncut text, so `errorHandlerFactory` cut to `error…` stays plain; a span
+  // that crosses the cut is dropped. Only the shown part plus a margin is read, never a whole long line.
+  const kept = text !== e.text && text.endsWith('…') ? text.length - 1 : text.length
+  const spans = highlights(e.text.slice(0, kept + HIGHLIGHT_MARGIN)).filter((h) => h.index + h.length <= kept)
   let out = ''
   let at = 0
-  for (const h of highlights(text)) {
+  for (const h of spans) {
     const word = text.slice(h.index, h.index + h.length)
     out += text.slice(at, h.index) + (h.mark === 'url' ? (style.underline ?? ((s: string) => s))(word) : h.bold ? style.bold(style.fg(h.mark, word)) : style.fg(h.mark, word))
     at = h.index + h.length

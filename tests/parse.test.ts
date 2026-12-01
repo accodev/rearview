@@ -124,3 +124,11 @@ test('highlights take whole words only', () => {
 test('only red, yellow and green highlight words are bold', () => {
   expect(highlights('ERROR failed 84ms http://a.io ✓').map((h) => h.bold === true)).toEqual([false, true, false, false, true])
 })
+
+test('words in paths, flags and numbers stay plain; level words draw alike', () => {
+  for (const l of ['/src/components/error.tsx', 'src/utils/warn.ts', './error-boundary', 'fix/failed-login', '--fail-on-warn', 'ready-check', '1920×1080', 'a✓b'])
+    expect(marks(l)).toEqual([])
+  expect(marks('build failure: FAILED, success ok succeeded SUCCESS')).toEqual([['failure', 'err'], ['FAILED', 'err'], ['success', 'inf'], ['succeeded', 'inf'], ['SUCCESS', 'inf']])
+  expect(highlights('WARN first WARN second').map((h) => h.bold === true)).toEqual([false])
+  expect(marks('ok: error.')).toEqual([['error', 'err']])
+})
