@@ -4,7 +4,7 @@
 export type RearviewStatus = 'running' | 'done' | 'failed' | 'killed'
 
 export type RearviewTask = {
-  /** `bash:<id>` for a background shell, `agent:<id>` for a subagent. */
+  /** `bash:<id>` for a background shell, `fg:<tool_use_id>` for a foreground Bash call, `agent:<id>` for a subagent. */
   key: string
   /** `bash`, or the subagent's type. */
   kind: string
@@ -47,6 +47,6 @@ export type RearviewEntry = {
 
 declare module 'claude-code' {
   interface PluginState {
-    rearview: { tasks: Shaped<RearviewTask[]>; log: Shaped<RearviewEntry[]>; isOn: Shaped<boolean> }
+    rearview: { tasks: Shaped<RearviewTask[]>; log: Shaped<RearviewEntry[]>; foreground: Shaped<string[]>; isOn: Shaped<boolean> }
   }
 }

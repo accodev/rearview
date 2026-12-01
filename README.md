@@ -19,6 +19,8 @@ The stream is one merged log, in the order rearview read the lines. Each row has
 - The source tag, one colour per source: `dev` for `npm run dev`, `test` for `npm test`, the agent type (`Explore`) for a subagent.
 - The line. A level word in it takes a colour, and only that word: `DBG` dim, `INF` green, `WRN` yellow, `ERR` red, `CRT` inverse red. rearview finds `DEBUG`, `INFO`, `WARN`, `WARNING`, `ERROR`, `CRIT`, `CRITICAL` and `FATAL` too. A bare word counts only in capitals, so `No error found` stays plain; a marked one counts in any case: `[warn]`, `level=error`, or `error:` at the start of the line.
 
+A foreground Bash call shows too. In Claude Code it logs its last 20 lines and its end row once it ends, since the mod API sends no live output of a foreground call; the end row then names no age. In Pi it streams live like any tool call.
+
 A subagent's rows are its tool calls only, such as `→ Read src/auth/token.ts`. Its prose stays out. A task's end is one dim row: `── npm run build exited 1 after 6s ──`, with the exit code only when it is not 0, else `done`, `failed` or `killed`.
 
 A dim dashed rule (`╌`) runs across the full width above the title row. The title row says `rearview` and lists the sources in their colours. A source stays in the list 30 seconds after its task ends.

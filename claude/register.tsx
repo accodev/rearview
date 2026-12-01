@@ -8,8 +8,10 @@ import { endText, entry, lineEntries, sourceTag, markStyle, nextColor, push, run
 const PLUGIN = 'rearview'
 const LINGER_MS = 30_000
 // Change a tag when its value's fields change: it declines what an earlier version stored.
-const tasks = atom({ plugin: 'rearview', key: 'tasks' } as const, [], { shape: 'tasks-4' })
+const tasks = atom({ plugin: 'rearview', key: 'tasks' } as const, [], { shape: 'tasks-5' })
 const log = atom({ plugin: 'rearview', key: 'log' } as const, [], { shape: 'log-1' })
+// Foreground Bash calls already logged, newest FOREGROUND_IDS, so a reload logs none twice.
+const foreground = atom({ plugin: 'rearview', key: 'foreground' } as const, [], { shape: 'foreground-1' })
 const isOn = atom({ plugin: 'rearview', key: 'isOn' } as const, false, { shape: 'on-1' })
 
 type Settings = { rows: number; pollMs: number }
@@ -38,6 +40,31 @@ let lastUuid: string | undefined
 // Each Bash call's command, by its tool_use_id, for the start line that names the shell.
 const commands = new Map<string, string>()
 
+const FOREGROUND_LINES = 20
+const FOREGROUND_IDS = 200
+const EXIT_CODE = /^Exit code (\d+)/
+
+// A foreground Bash call shows in the transcript only once it ended: the mod API sends no live output
+// of it. It becomes a finished source with its last lines; the tick adds its end row.
+function addForeground(list: RearviewTask[], id: string, command: string, text: string, record: unknown, isError: boolean, now: number, out: Entry[]): RearviewTask[] {
+  const key = `fg:${id}`
+  if (list.some((t) => t.key === key)) return list
+  const r = (record ?? {}) as { stdout?: unknown; stderr?: unknown }
+  const raw = typeof r.stdout === 'string' || typeof r.stderr === 'string'
+    ? [r.stdout, r.stderr].filter((x): x is string => typeof x === 'string' && x !== '').join('\n')
+    : text.replace(EXIT_CODE, '')
+  const lines = raw.split('\n').map(cleanLine).filter((l, i, all) => l !== '' || all.slice(i).some((x) => x !== ''))
+  while (lines[0] === '') lines.shift()
+  const code = EXIT_CODE.exec(text)
+  const title = cleanLine(command.split('\n')[0]!)
+  const task: RearviewTask = {
+    key, kind: 'bash', tag: sourceTag(title), label: title, color: nextColor(list), startedAt: now,
+    status: isError ? 'failed' : 'done', endedAt: now, partial: '', ...(code ? { exit: Number(code[1]) } : {}),
+  }
+  out.push(...lineEntries(task, lines.slice(-FOREGROUND_LINES), now))
+  return [...list, task]
+}
+
 const isFinished = (t: RearviewTask) => t.status !== 'running'
 
 function addShell(list: RearviewTask[], start: Start, command: string | undefined, now: number): RearviewTask[] {
@@ -52,12 +79,14 @@ function endShell(list: RearviewTask[], id: string, status: RearviewStatus, now:
 }
 
 // Start lines and notifications in the rows, oldest first. A shell that ended before the first read stays out.
-function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isFirst: boolean): RearviewTask[] {
+function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isFirst: boolean, out: Entry[], logged: Set<string>): RearviewTask[] {
   const ended = new Set<string>()
+  const background = new Set<string>()
   for (const row of rows) {
     for (const u of row.toolUses) {
       const command = (u.input as Record<string, unknown> | undefined)?.command
       if (u.tool === 'Bash' && typeof command === 'string') commands.set(u.tool_use_id, command)
+      if (u.tool === 'Bash' && (u.input as Record<string, unknown> | undefined)?.run_in_background === true) background.add(u.tool_use_id)
     }
     const texts: [string, string | undefined][] = [
       [row.text, undefined],
@@ -67,6 +96,7 @@ function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isF
     for (const [text, id] of texts) {
       const start = text ? parseStart(text) : null
       if (start) list = addShell(list, start, id === undefined ? undefined : commands.get(id), now)
+      if (start && id !== undefined) background.add(id)
       if (row.role !== 'user' || !text) continue
       for (const note of parseNotification(text)) {
         if (isFirst) ended.add(`bash:${note.id}`)
@@ -74,10 +104,22 @@ function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isF
       }
     }
   }
+  // Calls that ended before the first read stay out, as background shells do.
+  for (const row of rows) {
+    if (row.role !== 'user' || isFirst) continue
+    for (const r of row.toolResults ?? []) {
+      const command = commands.get(r.tool_use_id)
+      const rec = r.result as { backgroundTaskId?: unknown } | undefined
+      if (command === undefined || background.has(r.tool_use_id) || rec?.backgroundTaskId !== undefined || logged.has(r.tool_use_id)) continue
+      if (parseStart(r.text)) continue
+      logged.add(r.tool_use_id)
+      list = addForeground(list, r.tool_use_id, command, r.text, r.result, r.isError, now, out)
+    }
+  }
   return isFirst ? list.filter((t) => !ended.has(t.key)) : list
 }
 
-async function readTranscript($: EngineInterface, list: RearviewTask[], now: number): Promise<RearviewTask[]> {
+async function readTranscript($: EngineInterface, list: RearviewTask[], now: number, out: Entry[]): Promise<RearviewTask[]> {
   const isFirst = lastUuid === undefined
   const got = isFirst ? await $.session.messages({ last: 4096 }) : await $.session.messages({ after: lastUuid! })
   if (!Array.isArray(got)) {
@@ -88,7 +130,11 @@ async function readTranscript($: EngineInterface, list: RearviewTask[], now: num
   const rows = got as SessionMessage[]
   const tail = rows.at(-1)?.uuid
   if (tail) lastUuid = tail
-  return scanRows(list, rows, now, isFirst)
+  const logged = new Set(await read($, foreground))
+  const size = logged.size
+  list = scanRows(list, rows, now, isFirst, out, logged)
+  if (logged.size !== size) await update($, foreground, () => [...logged].slice(-FOREGROUND_IDS))
+  return list
 }
 
 const AGENT_END: Record<string, RearviewStatus> = { completed: 'done', failed: 'failed', killed: 'killed' }
@@ -167,7 +213,7 @@ function endEntries(t: RearviewTask, now: number): Entry[] {
   const last = cleanLine(t.partial)
   return [
     ...(last ? lineEntries(t, [last], now) : []),
-    entry(t, 'end', endText(t.label, t.status, t.exit, (t.endedAt ?? now) - t.startedAt), now),
+    entry(t, 'end', endText(t.label, t.status, t.exit, t.key.startsWith('fg:') ? undefined : (t.endedAt ?? now) - t.startedAt), now),
   ]
 }
 
@@ -180,7 +226,7 @@ async function tick($: EngineInterface): Promise<void> {
     const now = await $.clock.now()
     const before = await read($, tasks)
     const added: Entry[] = []
-    let list = await readTranscript($, before, now).catch(() => before)
+    let list = await readTranscript($, before, now, added).catch(() => before)
     list = await readAgents($, list, now, added)
     // A shell that just ended gets one more read, for what it wrote last, then its end row.
     const after: RearviewTask[] = []

@@ -214,7 +214,7 @@ test('after a hot reload a subagent logs no tool call twice', async ($, on) => {
   const { state } = engine(on)
   // What the code before the reload stored: the subagent's task, its tool call x already in the log.
   const stored: Record<string, unknown> = {
-    tasks: { shape: 'tasks-4', value: [{ key: 'agent:a1', kind: 'Explore', tag: 'Explore', label: 'Find', color: 0, startedAt: clock.now(), status: 'running', tools: ['x'], partial: '' }] },
+    tasks: { shape: 'tasks-5', value: [{ key: 'agent:a1', kind: 'Explore', tag: 'Explore', label: 'Find', color: 0, startedAt: clock.now(), status: 'running', tools: ['x'], partial: '' }] },
     log: { shape: 'log-1', value: [{ at: clock.now(), source: 'agent:a1', tag: 'Explore', color: 0, kind: 'tool', text: 'Read src/a.ts' }] },
     isOn: { shape: 'on-1', value: true },
   }
@@ -249,5 +249,50 @@ test('an output file that is gone gives one warning row', async ($, on) => {
   await clock.advance(4500)
   const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
   expect((await rows(ui)).slice(1).map((r) => r.slice(13))).toEqual(['b1 ⚠ b1 output file is gone, tail stopped'])
+  await ui.unmount()
+})
+
+test('a foreground Bash call logs its last 20 lines and its end row when it ends', async ($, on) => {
+  const clock = mock.clock(on)
+  const { add, toggle } = engine(on)
+  add({ role: 'user', text: 'hi' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
+  await clock.settle()
+  const out = Array.from({ length: 25 }, (_, i) => `out ${i}`).join('\n')
+  add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'f1', tool: 'Bash', input: { command: 'cd web && npm run build' } }] })
+  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 'f1', text: `Exit code 2\n${out}`, isError: true, result: { stdout: out, stderr: 'ERROR boom', interrupted: false } }] })
+  // A call moved to the background streams from its output file and stays out of this path.
+  add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'f2', tool: 'Bash', input: { command: 'npm run dev', run_in_background: true } }] })
+  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 'f2', text: 'Command running in background', isError: false }] })
+  await clock.advance(1500)
+  const got = await $.ui.mount({ ...band({ maxRows: 40 }), surface: 'terminal' })
+  const rs = (await rows(got)).slice(1).map((r) => r.slice(13))
+  await got.unmount()
+  expect(rs.at(-1)).toBe('build ── cd web && npm run build exited 2 ──')
+  expect(rs.at(-2)).toBe('build ERROR boom')
+  expect(rs.at(-3)).toBe('build out 24')
+  expect(rs.filter((r) => r.startsWith('dev'))).toEqual([])
+})
+
+test('a foreground call already in the stored list is not logged again', async ($, on) => {
+  const clock = mock.clock(on)
+  const { add } = engine(on)
+  add({ role: 'user', text: 'hi' })
+  const stored: Record<string, unknown> = { isOn: { shape: 'on-1', value: true }, foreground: { shape: 'foreground-1', value: ['f1'] } }
+  let version = 1
+  on('state.get', (_, e) => ({ value: { value: stored[(e as { key: string }).key], version } }) as never)
+  on('state.set', (_, e) => {
+    const s = e as { key: string; value: unknown }
+    stored[s.key] = s.value
+    return { value: { isSet: true, version: ++version } } as never
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'f1', tool: 'Bash', input: { command: 'ls' } }] })
+  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 'f1', text: 'a.txt', isError: false }] })
+  await clock.advance(1500)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect(await rows(ui)).toEqual(['rearview', 'No background tasks.'])
   await ui.unmount()
 })

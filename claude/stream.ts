@@ -144,8 +144,9 @@ export const entry = (from: From, kind: Entry['kind'], text: string, at: number)
 export const lineEntries = (from: From, lines: readonly string[], at: number): Entry[] => lines.map((l) => entry(from, 'line', cleanLine(l), at))
 
 // `── npm run build exited 1 after 6s ──`, `── npm test done after 7s ──`.
-export function endText(title: string, status: string, exit: number | undefined, ms: number): string {
-  return `── ${title} ${exit ? `exited ${exit}` : status} after ${duration(ms)} ──`
+// Without `ms` the row names no age: a foreground call's transcript rows carry no times.
+export function endText(title: string, status: string, exit: number | undefined, ms?: number): string {
+  return `── ${title} ${exit ? `exited ${exit}` : status}${ms === undefined ? '' : ` after ${duration(ms)}`} ──`
 }
 
 // The first colour slot no current source holds.

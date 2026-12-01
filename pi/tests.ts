@@ -27,6 +27,14 @@ test('a tool call streams only its new lines, then its end row with the exit cod
   assert.deepEqual(streamLines(view(s), 60, plain), ['╌'.repeat(60), 'rearview', 'No background tasks.'])
 })
 
+test('a foreground bash call shows its source, its lines live and its end row', () => {
+  const s = emptyStream()
+  startCall(s, 'f', 'bash', { command: 'cd web && npm run build' }, 0)
+  updateCall(s, 'f', text('compiling\n'), 500)
+  finishCall(s, 'f', text('compiling\nERROR boom\n\nCommand exited with code 2'), true, 2_000)
+  assert.deepEqual(bodies(streamLines(view(s), 80, plain)), ['build compiling', 'build ERROR boom', 'build ── cd web && npm run build exited 2 after 2s ──'])
+})
+
 // Pi's bash tool: the output from line 1, cut to its last `max` lines, with details.truncation then.
 const window = (all: string[], max: number) => {
   const shown = all.slice(-max)
