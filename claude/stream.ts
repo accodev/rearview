@@ -45,7 +45,38 @@ function charCells(ch: string): number {
   return 1
 }
 
-export const cells = (s: string): number => [...s.replace(SGR, '')].reduce((n, ch) => n + charCells(ch), 0)
+// Grapheme clusters, the units a terminal draws: `❤️`, `👨‍👩‍👧` and a flag are one each. Code points
+// where Intl.Segmenter is missing; whether the mod runtime has it is unconfirmed.
+let segmenter: { segment: (s: string) => Iterable<{ segment: string }> } | null | undefined
+export function graphemes(s: string): string[] {
+  return Array.from(eachGrapheme(s))
+}
+
+// Lazy, so a cut reads only as far as the row reaches.
+function eachGrapheme(s: string): Iterable<string> {
+  if (segmenter === undefined) {
+    try {
+      segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    } catch {
+      segmenter = null
+    }
+  }
+  const seg = segmenter
+  if (!seg) return s
+  return { *[Symbol.iterator]() { for (const x of seg.segment(s)) yield x.segment } }
+}
+
+const REGIONAL = /^[\u{1f1e6}-\u{1f1ff}]$/u
+// A cluster of several code points with an emoji in it (`❤️`, `1️⃣`, a flag, a skin tone, a ZWJ family)
+// draws as one 2-cell glyph; otherwise the widest code point counts.
+function clusterCells(g: string): number {
+  const cps = [...g]
+  if (cps.length === 1) return charCells(g)
+  if (g.includes('\u{fe0f}') || g.includes('\u{200d}') || cps.some((c) => REGIONAL.test(c) || PICTO.test(c))) return 2
+  return Math.max(0, ...cps.map(charCells))
+}
+
+export const cells = (s: string): number => graphemes(s.replace(SGR, '')).reduce((n, g) => n + clusterCells(g), 0)
 
 type Measure = (s: string) => number
 
@@ -53,18 +84,23 @@ type Measure = (s: string) => number
 export function cut(text: string, width: number, w: Measure = cells): string {
   text = text.replace(/\t/g, ' ')
   if (width <= 0) return ''
-  if (w(text) <= width) return text
-  // A running total: measuring the whole prefix per character took 79 ms per row at 3000 columns.
+  // A running total per grapheme cluster, read only as far as the row reaches: measuring the whole
+  // prefix per character took 79 ms per row at 3000 columns, and a sum over code points miscounts
+  // `❤️` or a ZWJ family. Never cuts a cluster.
   const dots = w('…')
   let out = ''
   let used = 0
-  for (const ch of text) {
+  // The longest prefix that still leaves room for `…`.
+  let fit = ''
+  let fitUsed = 0
+  for (const ch of eachGrapheme(text)) {
     const n = w(ch)
-    if (used + n + dots > width) break
+    if (used + n > width) return fitUsed + dots <= width ? `${fit}…` : fit
     out += ch
     used += n
+    if (used + dots <= width) [fit, fitUsed] = [out, used]
   }
-  return used + dots <= width ? `${out}…` : out
+  return out
 }
 
 export function duration(ms: number): string {

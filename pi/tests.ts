@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fc from 'fast-check'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { cleanLine, parseNotification, parseStart } from '../claude/parse.ts'
-import { BUFFER, cells, highlights, levelOf, markStyle, runs, sourceTag, streamLines, ticker, type Entry, type Style, type View } from '../claude/stream.ts'
+import { BUFFER, cells, graphemes, highlights, levelOf, markStyle, runs, sourceTag, streamLines, ticker, type Entry, type Style, type View } from '../claude/stream.ts'
 import { emptyStream, finishCall, prune, startCall, subagentTools, updateCall, view } from './panel.ts'
 import rearview, { readSettings } from './index.ts'
 
@@ -217,6 +217,24 @@ test('a 3000-column row is cut fast', () => {
 test('a cut URL in a slashed path keeps its underline', () => {
   const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: 'see https://ci.io/runs/42/failed' }] }
   assert.deepEqual(runs(streamLines(v, 80, markStyle)[2]!).at(-1), { text: 'https://ci.io/runs/42/failed', underline: true })
+})
+
+const CLUSTERS = ['❤️', '1️⃣', '👨‍👩‍👧', '👩🏽‍💻', '🇮🇹', '🇯🇵', '👍🏿', '中文', '한', 'ｗ', 'é', 'a', ' ', 'error', '✓']
+
+// Rows never pass the width pi-tui measures, and a cut never splits a cluster: pi-tui throws on a
+// line wider than the terminal.
+test('rows with emoji clusters and CJK never pass the width and never split a cluster', () => {
+  fc.assert(fc.property(fc.array(fc.constantFrom(...CLUSTERS), { maxLength: 40 }), fc.integer({ min: 1, max: 60 }), (parts, width) => {
+    const text = parts.join('')
+    const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text }] }
+    for (const line of streamLines(v, width, plain, { width: visibleWidth })) {
+      assert.ok(visibleWidth(line) <= width, `${JSON.stringify(line)} at ${width}`)
+      const body = line.endsWith('…') ? line.slice(0, -1) : line
+      for (const g of graphemes(body)) assert.ok(CLUSTERS.some((c) => c.includes(g)) || /^[0-9:. x…→-]$/.test(g) || g === 'rearview'[0] || /^[a-zé ]$/i.test(g) || /^[╌●]$/.test(g) || /^\p{L}$/u.test(g), JSON.stringify(g))
+    }
+    for (const line of streamLines(v, width, plain)) assert.ok(cells(line) <= width)
+  }))
+  for (const c of CLUSTERS) assert.equal(cells(c), visibleWidth(c), c)
 })
 
 test('markStyle lines turn back into runs with their tones and sources', () => {
