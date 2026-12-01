@@ -339,3 +339,46 @@ test('the first read of a session takes the foreground calls already ended as lo
   expect(await rows(ui)).toEqual(['rearview', 'No background tasks.'])
   await ui.unmount()
 })
+
+test('after a reload with 250 foreground calls in the window, only the call after the newest stored ID is logged', async ($, on) => {
+  const clock = mock.clock(on)
+  const { add } = engine(on)
+  const ids = Array.from({ length: 251 }, (_, i) => `c${i}`)
+  // Copies the engine's stored `{ shape, value }` wrapper; the test breaks if that wrapper changes.
+  const stored: Record<string, unknown> = { isOn: { shape: 'on-1', value: true }, foreground: { shape: 'foreground-2', value: ids.slice(50, 250) } }
+  let version = 1
+  on('state.get', (_, e) => ({ value: { value: stored[(e as { key: string }).key], version } }) as never)
+  on('state.set', (_, e) => {
+    const s = e as { key: string; value: unknown }
+    stored[s.key] = s.value
+    return { value: { isSet: true, version: ++version } } as never
+  })
+  for (const id of ids) {
+    add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: id, tool: 'Bash', input: { command: `echo ${id}` } }] })
+    add({ role: 'user', text: '', toolResults: [{ tool_use_id: id, text: id, isError: false }] })
+  }
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  await clock.advance(1500)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect((await rows(ui)).slice(1).map((r) => r.slice(13))).toEqual(['echo c250', 'echo ── echo c250 done ──'])
+  await ui.unmount()
+  expect((stored.foreground as { value: string[] }).value).toEqual(ids.slice(-200))
+})
+
+test('a foreground call shows its last 20 lines with text, blank lines left out first', { options: { rows: 30 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const { add, toggle } = engine(on)
+  add({ role: 'user', text: 'hi' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
+  await clock.settle()
+  const out = Array.from({ length: 40 }, (_, i) => (i % 2 ? '' : `l${i}`)).join('\n')
+  add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'f1', tool: 'Bash', input: { command: 'make' } }] })
+  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 'f1', text: out, isError: false, result: { stdout: out, stderr: '' } }] })
+  await clock.advance(1500)
+  const ui = await $.ui.mount({ ...band({ maxRows: 40 }), surface: 'terminal' })
+  const got = (await rows(ui)).slice(1).map((r) => r.slice(13))
+  await ui.unmount()
+  expect(got.filter((r) => !r.includes('──'))).toHaveLength(20)
+})

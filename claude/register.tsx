@@ -55,13 +55,8 @@ function addForeground(list: RearviewTask[], id: string, command: string, text: 
   const raw = typeof r.stdout === 'string' || typeof r.stderr === 'string'
     ? [r.stdout, r.stderr].filter((x): x is string => typeof x === 'string' && x !== '').join('\n')
     : text.replace(EXIT_CODE, '')
-  const lines = raw.split('\n').map(cleanLine)
-  let end = lines.length
-  while (end > 0 && lines[end - 1] === '') end--
-  let begin = 0
-  while (begin < end && lines[begin] === '') begin++
-  lines.splice(end)
-  lines.splice(0, begin)
+  // Blank lines go before the cut, so the 20 rows are 20 lines with text.
+  const lines = raw.split('\n').map(cleanLine).filter((l) => l.trim() !== '')
   const code = EXIT_CODE.exec(text)
   const title = cleanLine(command.split('\n')[0]!)
   const task: RearviewTask = {
@@ -142,10 +137,14 @@ async function readTranscript($: EngineInterface, list: RearviewTask[], now: num
   const stored = await read($, foreground)
   // The session's first read takes what already ended as logged; after a reload or a compaction the
   // stored IDs say what is new.
-  const fresh = stored === null ? [] : ended.filter((c) => !stored.includes(c.id))
+  // Only calls after the newest stored ID are new: the stored list keeps 200 IDs, and a window of 4096
+  // rows can hold more calls than that.
+  const known = new Set(stored ?? [])
+  const fresh = stored === null ? [] : ended.slice(ended.findLastIndex((c) => known.has(c.id)) + 1)
   if (stored === null || fresh.length) {
-    // The IDs are saved before any row is built: a failed write logs nothing, not the rows twice.
-    const ids = [...new Set([...(stored ?? []), ...ended.map((c) => c.id)])].slice(-FOREGROUND_IDS)
+    // The IDs are saved, in transcript order, before any row is built: a failed write logs nothing.
+    const seen = new Set(ended.map((c) => c.id))
+    const ids = [...(stored ?? []).filter((id) => !seen.has(id)), ...seen].slice(-FOREGROUND_IDS)
     await update($, foreground, () => ids)
   }
   for (const c of fresh) list = addForeground(list, c.id, c.command, c.text, c.record, c.isError, now, out)
