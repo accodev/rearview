@@ -1,0 +1,7 @@
+{
+  "name": "rearview",
+  "owner": { "name": "accodev" },
+  "plugins": [
+    { "name": "rearview", "source": "./", "description": "A pane with the last lines of each background shell and subagent of the session." }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "name": "rearview",
+  "version": "0.2.0",
+  "engines": { "claude-code": ">=2.1.333" },
+  "hooks": "./claude/hooks.json",
+  "types": "./types/index.d.ts",
+  "license": "MIT",
+  "description": "A pane with the last lines of each background shell and subagent of the session.",
+  "userConfig": {
+    "layout": {
+      "type": "string",
+      "title": "Pane design",
+      "description": "cards: a rounded box per task with a kind badge. rail: a coloured bar down the left of each task.",
+      "options": [
+        "cards",
+        "rail"
+      ],
+      "default": "cards"
+    },
+    "bashLines": {
+      "type": "number",
+      "title": "Lines per background shell",
+      "description": "How many of a shell's last output lines the pane shows, 1 to 100.",
+      "default": 10
+    },
+    "agentLines": {
+      "type": "number",
+      "title": "Lines per subagent",
+      "description": "How many of a subagent's last steps the pane shows, 1 to 50.",
+      "default": 5
+    },
+    "pollMs": {
+      "type": "number",
+      "title": "Refresh interval (ms)",
+      "description": "How often the pane reads the transcript, the subagents and the output files, 250 to 60000.",
+      "default": 1500
+    }
+  }
+}
