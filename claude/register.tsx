@@ -318,7 +318,7 @@ export const register: Register = (on, options) => {
                 ? (isTerminal ? SOURCE_TERMINAL : SOURCE_THEME)[r.source % SOURCE_TERMINAL.length]
                 : r.tone && (isTerminal ? TONE_TERMINAL : TONE_THEME)[r.tone]
               return (
-                <Text {...(c ? { color: c } : {})} dimColor={r.tone === 'dim' || r.tone === 'dbg'} bold={r.bold === true} inverse={r.tone === 'crt'}>
+                <Text {...(c ? { color: c } : {})} dimColor={r.tone === 'dim' || r.tone === 'dbg'} bold={r.bold === true} underline={r.underline === true} inverse={r.tone === 'crt'}>
                   {r.text}
                 </Text>
               )

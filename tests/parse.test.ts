@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { cleanLine, parseNotification, parseStart, readPlan, toolLine, FIRST_READ, READ_MAX } from '../claude/parse.ts'
-import { endText, lineEntries, levelOf, sourceTag } from '../claude/stream.ts'
+import { endText, highlights, lineEntries, levelOf, sourceTag } from '../claude/stream.ts'
 
 const START = 'Command running in background with ID: btlb50s1a. Output is being written to: /tmp/claude-1001/-home-me-code/0f1e/tasks/btlb50s1a.output'
 
@@ -99,4 +99,28 @@ test('a tab becomes spaces', () => {
 test('blank and whitespace lines never enter the log', () => {
   const from = { key: 'k', tag: 'dev', color: 0 }
   expect(lineEntries(from, ['a', '', '   ', '\x1b[0m', ' \r ', 'b'], 0).map((e) => e.text)).toEqual(['a', 'b'])
+})
+
+const marks = (line: string) => highlights(line).map((h) => [line.slice(h.index, h.index + h.length), h.mark])
+
+test('highlights mark words, durations and URLs, never the whole line', () => {
+  expect(marks('  VITE v6.2.0  ready in 412 ms')).toEqual([['ready', 'inf'], ['412 ms', 'dim']])
+  expect(marks('  ➜  Local:   http://localhost:5173/')).toEqual([['http://localhost:5173/', 'url']])
+  expect(marks(' ✓ src/cart.test.ts (12 tests) 84ms')).toEqual([['✓', 'inf'], ['84ms', 'dim']])
+  expect(marks('npm warn deprecated inflight@1.0.6: not supported')).toEqual([['warn', 'wrn'], ['deprecated', 'wrn']])
+  expect(marks(' ✗ src/checkout.test.ts > applies coupon')).toEqual([['✗', 'err']])
+  expect(marks('AssertionError: expected 90 to be 81')).toEqual([['AssertionError', 'err']])
+  expect(marks("src/cart.ts(42,7): error TS2322: Type 'string'")).toEqual([['error', 'err'], ['TS2322', 'err']])
+  expect(marks(' Test Files  1 failed | 3 passed (4)')).toEqual([['failed', 'err'], ['passed', 'inf']])
+  expect(marks('npm ERR! code 1 × FAIL in 1.2s')).toEqual([['ERR', 'err'], ['×', 'err'], ['FAIL', 'err'], ['1.2s', 'dim']])
+  expect(marks('see https://example.com/a).')).toEqual([['https://example.com/a', 'url']])
+})
+
+test('highlights take whole words only', () => {
+  expect(marks('errorHandler warnings unready PASSWORD v1.0.6s')).toEqual([])
+  expect(marks('TS23220 xTS2322')).toEqual([])
+})
+
+test('only red, yellow and green highlight words are bold', () => {
+  expect(highlights('ERROR failed 84ms http://a.io ✓').map((h) => h.bold === true)).toEqual([false, true, false, false, true])
 })

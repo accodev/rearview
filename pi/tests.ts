@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fc from 'fast-check'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { cleanLine, parseNotification, parseStart } from '../claude/parse.ts'
-import { BUFFER, cells, levelOf, markStyle, runs, sourceTag, streamLines, ticker, type Entry, type Style, type View } from '../claude/stream.ts'
+import { BUFFER, cells, highlights, levelOf, markStyle, runs, sourceTag, streamLines, ticker, type Entry, type Style, type View } from '../claude/stream.ts'
 import { emptyStream, finishCall, prune, startCall, subagentTools, updateCall, view } from './panel.ts'
 import rearview, { readSettings } from './index.ts'
 
@@ -138,6 +138,43 @@ test('levels as words, source tags of chains', () => {
   assert.equal(sourceTag('cd a; make || true'), 'make')
   assert.equal(sourceTag('npm run build || exit 1'), 'build')
   assert.equal(sourceTag("sh -c 'x && y'"), 'sh')
+})
+
+const WORDS = ['error', 'Error', 'ERR!', 'failed', 'FAIL', '✗', '×', 'AssertionError', 'TS2322', 'warn', 'warning', 'WARN', 'deprecated', '✓', 'PASS', 'passed', 'ready', '84ms', '412 ms', '1.2s', 'http://x.io/a', 'ERROR', '[warn]', 'errorHandler', ' ', '.', 'a', '(', ':']
+
+// For any line built from highlight words and filler, the marks never overlap and the line drawn with
+// a plain Style is the line unchanged.
+test('highlights never overlap and leave the text unchanged', () => {
+  fc.assert(fc.property(fc.array(fc.oneof(fc.constantFrom(...WORDS), fc.string({ maxLength: 4 })), { maxLength: 20 }), (parts) => {
+    const line = cleanLine(parts.join(''))
+    const hs = highlights(line)
+    for (let i = 1; i < hs.length; i++) assert.ok(hs[i - 1]!.index + hs[i - 1]!.length <= hs[i]!.index)
+    for (const h of hs) assert.ok(h.length > 0 && h.index + h.length <= line.length)
+    const u: Style = { ...plain, underline: (s) => s }
+    const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: line }] }
+    const width = cells(line) + 30
+    assert.equal(streamLines(v, width, u, { width: cells })[2]!.slice(15), line)
+  }))
+})
+
+test('a URL is underlined where the host draws underline, plain where it does not', () => {
+  const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: 'at http://localhost:5173/ ready' }] }
+  const u: Style = { ...plain, fg: (t, s) => `<${t}>${s}</>`, underline: (s) => `_${s}_` }
+  assert.match(streamLines(v, 80, u)[2]!, /x at _http:\/\/localhost:5173\/_ <inf>ready<\/>$/)
+  assert.match(streamLines(v, 80, { ...u, underline: undefined })[2]!, /x at http:\/\/localhost:5173\/ <inf>ready<\/>$/)
+  assert.deepEqual(runs(markStyle.underline!('u')), [{ text: 'u', underline: true }])
+})
+
+test('red, yellow and green highlight words are bold; level words, durations and URLs are not', () => {
+  const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: 'WRN failed warn ✓ 84ms http://a.io' }] }
+  const got = runs(streamLines(v, 80, markStyle)[2]!)
+  const of = (t: string) => got.find((r) => r.text === t)
+  assert.deepEqual(of('failed'), { text: 'failed', tone: 'err', bold: true })
+  assert.deepEqual(of('warn'), { text: 'warn', tone: 'wrn', bold: true })
+  assert.deepEqual(of('✓'), { text: '✓', tone: 'inf', bold: true })
+  assert.deepEqual(of('WRN'), { text: 'WRN', tone: 'wrn' })
+  assert.deepEqual(of('84ms'), { text: '84ms', tone: 'dim' })
+  assert.deepEqual(of('http://a.io'), { text: 'http://a.io', underline: true })
 })
 
 test('markStyle lines turn back into runs with their tones and sources', () => {

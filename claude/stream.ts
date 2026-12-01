@@ -17,6 +17,8 @@ export type Style = {
   fg: (tone: Tone, s: string) => string
   source: (color: number, s: string) => string
   bold: (s: string) => string
+  /** Absent: URLs stay plain. */
+  underline?: (s: string) => string
 }
 export type StreamOptions = { rows?: number; width?: (s: string) => number }
 
@@ -135,6 +137,41 @@ export function levelOf(line: string): { level: Level; index: number; length: nu
   return m ? { level: LEVELS[m[1]!.toLowerCase()]!, index: m.index, length: m[1]!.length } : undefined
 }
 
+export type Mark = Level | 'dim' | 'url'
+// `bold`: a red, yellow or green highlight word, drawn bold as the approved board does; level words,
+// durations and URLs are not.
+export type Highlight = { index: number; length: number; mark: Mark; bold?: boolean }
+
+// Words a tool prints that say how it went. Whole words only: a match needs no letter, digit or _ on
+// either side, so `errorHandler`, `warnings` and `unready` stay plain; `AssertionError` is one word
+// ending in Error and matches whole.
+const W = '(?<![A-Za-z0-9_])'
+const E = '(?![A-Za-z0-9_])'
+const HIGHLIGHTS: [RegExp, Mark][] = [
+  [new RegExp(`${W}(?:error|Error|failed|FAIL|[A-Za-z0-9_]*Error|TS\\d{4})${E}|${W}ERR!|[✗×]`, 'g'), 'err'],
+  [new RegExp(`${W}(?:warn|warning|WARN|deprecated)${E}`, 'g'), 'wrn'],
+  [new RegExp(`${W}(?:PASS|passed|ready)${E}|✓`, 'g'), 'inf'],
+  // Not the tail of a version: `v1.0.6s` has a dot before `6s`.
+  [new RegExp(`(?<![A-Za-z0-9_.])\\d+(?:\\.\\d+)?\\s?m?s${E}`, 'g'), 'dim'],
+  [/https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]/g, 'url'],
+]
+
+// The spans of a line to mark, sorted and never overlapping: the level word first, then each rule in
+// order; a span that overlaps one already taken is dropped.
+export function highlights(line: string): Highlight[] {
+  const out: Highlight[] = []
+  const lv = levelOf(line)
+  if (lv) out.push({ index: lv.index, length: lv.length, mark: lv.level })
+  for (const [re, mark] of HIGHLIGHTS) {
+    for (const m of line.matchAll(re)) {
+      const a = m.index
+      const b = a + m[0].length
+      if (b > a && !out.some((h) => a < h.index + h.length && h.index < b)) out.push({ index: a, length: b - a, mark, ...(mark === 'err' || mark === 'wrn' || mark === 'inf' ? { bold: true } : {}) })
+    }
+  }
+  return out.sort((x, y) => x.index - y.index)
+}
+
 // Appends and keeps the newest BUFFER entries.
 export function push(entries: readonly Entry[], add: readonly Entry[]): Entry[] {
   return add.length === 0 ? [...entries] : [...entries, ...add].slice(-BUFFER)
@@ -161,9 +198,15 @@ export function nextColor(sources: readonly { color: number }[]): number {
 function message(e: Entry, style: Style, width: number, w: Measure): string {
   if (e.kind === 'end') return style.fg('dim', cut(e.text, width, w))
   const text = cut(e.kind === 'tool' ? `→ ${e.text}` : e.text, width, w)
-  const lv = e.kind === 'line' ? levelOf(text) : undefined
-  if (!lv) return text
-  return `${text.slice(0, lv.index)}${style.fg(lv.level, text.slice(lv.index, lv.index + lv.length))}${text.slice(lv.index + lv.length)}`
+  if (e.kind !== 'line') return text
+  let out = ''
+  let at = 0
+  for (const h of highlights(text)) {
+    const word = text.slice(h.index, h.index + h.length)
+    out += text.slice(at, h.index) + (h.mark === 'url' ? (style.underline ?? ((s: string) => s))(word) : h.bold ? style.bold(style.fg(h.mark, word)) : style.fg(h.mark, word))
+    at = h.index + h.length
+  }
+  return out + text.slice(at)
 }
 
 function titleRow(view: View, width: number, style: Style, w: Measure): string {
@@ -235,26 +278,29 @@ export const markStyle: Style = {
   fg: (tone, s) => `\x1b[${TONE_SGR[tone]}m${s}\x1b[0m`,
   source: (color, s) => `\x1b[38;5;${color % SOURCE_COLORS}m${s}\x1b[0m`,
   bold: (s) => `\x1b[1m${s}\x1b[0m`,
+  underline: (s) => `\x1b[4m${s}\x1b[0m`,
 }
 
-export type Run = { text: string; tone?: Tone; source?: number; bold?: boolean }
+export type Run = { text: string; tone?: Tone; source?: number; bold?: boolean; underline?: boolean }
 
 export function runs(line: string): Run[] {
   const out: Run[] = []
   let tone: Tone | undefined
   let source: number | undefined
   let bold = false
+  let underline = false
   for (const part of line.split(/(\x1b\[[0-9;]*m)/)) {
     const sgr = /^\x1b\[([0-9;]*)m$/.exec(part)
     if (!sgr) {
-      if (part) out.push({ text: part, ...(tone ? { tone } : {}), ...(source === undefined ? {} : { source }), ...(bold ? { bold } : {}) })
+      if (part) out.push({ text: part, ...(tone ? { tone } : {}), ...(source === undefined ? {} : { source }), ...(bold ? { bold } : {}), ...(underline ? { underline } : {}) })
       continue
     }
     const codes = (sgr[1] || '0').split(';').map(Number)
     if (codes[0] === 38 && codes[1] === 5) source = codes[2]
     else for (const c of codes) {
-      if (c === 0) [tone, source, bold] = [undefined, undefined, false]
+      if (c === 0) [tone, source, bold, underline] = [undefined, undefined, false, false]
       else if (c === 1) bold = true
+      else if (c === 4) underline = true
       else if (SGR_TONE.has(c)) tone = SGR_TONE.get(c)
     }
   }

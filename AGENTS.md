@@ -15,6 +15,7 @@ rearview does the same in every agent it supports: Claude Code (`claude/`) and P
 | task | one background shell or subagent (Claude Code), or one tool call or one subagent of a `subagent` tool call (Pi) |
 | source | a task as the stream shows it: a short tag (`dev` for `npm run dev`, the agent type) in one colour |
 | level | a level word in a line (`DBG`, `INF`, `WRN`, `ERR`, `CRT` and their long forms); only that word takes the level's colour |
+| highlight | a word in a line's message that takes a colour, never the whole line: `error`, `failed`, `✗`, `AssertionError`, `TS2322` red; `warn`, `deprecated` yellow; `✓`, `PASS`, `passed`, `ready` green; durations (`84ms`, `1.2s`) dim; URLs underlined. Whole words only. `highlights` in `claude/stream.ts` serves both hosts |
 | start line | the tool result text that names a background shell's ID and output file |
 | notification | the `<task-notification>` user message that ends a background shell |
 | end row | the dim row that closes a task: `── npm run build exited 1 after 6s ──` |

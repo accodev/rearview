@@ -52,19 +52,22 @@ function ansiToHtml(line: string): string {
   let fg: string | null = null
   let bg: string | null = null
   let bold = false
+  let underline = false
   let html = ''
   for (const part of bare.split(/(\x1b\[[0-9;]*m)/)) {
     const sgr = /^\x1b\[([0-9;]*)m$/.exec(part)
     if (!sgr) {
       if (!part) continue
-      const style = [fg && `color:${fg}`, bg && `background:${bg}`, bold && 'font-weight:700'].filter(Boolean).join(';')
+      const style = [fg && `color:${fg}`, bg && `background:${bg}`, bold && 'font-weight:700', underline && 'text-decoration:underline'].filter(Boolean).join(';')
       html += style ? `<span style="${style}">${escape(part)}</span>` : escape(part)
       continue
     }
     const codes = (sgr[1] || '0').split(';').map(Number)
     for (let i = 0; i < codes.length; i++) {
       const c = codes[i]!
-      if (c === 0) [fg, bg, bold] = [null, null, false]
+      if (c === 0) [fg, bg, bold, underline] = [null, null, false, false]
+      else if (c === 4) underline = true
+      else if (c === 24) underline = false
       else if (c === 1) bold = true
       else if (c === 22) bold = false
       else if (c >= 30 && c <= 37) fg = PALETTE[c - 30]!
@@ -115,6 +118,7 @@ const style: Style = {
   fg: (t, s) => `${ESC}[${TONE[t]}m${s}${ESC}[0m`,
   source: (c, s) => `${ESC}[38;5;${SOURCE[c % SOURCE.length]}m${s}${ESC}[0m`,
   bold,
+  underline: (s) => `${ESC}[4m${s}${ESC}[24m`,
 }
 
 const t0 = new Date(2026, 11, 1, 14, 32, 7, 9).getTime()

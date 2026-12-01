@@ -45,6 +45,7 @@ export default function rearview(pi: ExtensionAPI) {
         fg: (tone, s) => (tone === 'crt' ? theme.inverse(theme.fg(TONE[tone], s)) : theme.fg(TONE[tone], s)),
         source: (color, s) => theme.fg(SOURCES[color % SOURCES.length]!, s),
         bold: (s) => theme.bold(s),
+        underline: (s) => theme.underline(s),
       }
       return {
         render: (width: number) => {
