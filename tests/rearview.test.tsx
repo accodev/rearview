@@ -71,6 +71,8 @@ test('the stream is off until /rearview, then shows No background tasks.', async
   for (const surface of ['terminal', 'desktop'] as const) {
     const each = await $.ui.mount({ ...band(), surface })
     expect(await rows(each)).toEqual(['rearview', 'No background tasks.'])
+    // The dim dashed rule above the title, across the band's 70 columns.
+    expect((await each.find({ type: 'Text', text: /^╌+$/ }))?.text).toBe('╌'.repeat(70))
     await each.unmount()
   }
   expect(JSON.stringify(await $.command.run(toggle()))).toContain('Rearview off.')

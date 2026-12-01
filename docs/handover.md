@@ -68,7 +68,7 @@ Do not hook `tool.call` or `tool.run` on Bash. The types say a hook that may mat
 
 - The stream is a row of the `AbovePrompt` band (`ui.render` on `{ component: 'AbovePrompt' }`). `/rearview` turns it on and off (`$.state` atom `isOn`, off by default). Off, or while `hasSurvey`, the hook passes.
 - An `AbovePromptList` hook moves rearview's row last. The band is shared with other mods (pullywog, hairline), and a rewrite may only reorder the rows it was handed.
-- Rows: the title row (`rearview`, the sources in their colours), then the newest `rows` entries (default 10), never more than `maxRows - 1`. Each row is `HH:MM:SS.mmm`, the source tag, the line, cut to `bodyColumns`.
+- Rows: a dim dashed rule (`╌`) across the full width, the title row (`rearview`, the sources in their colours), then the newest `rows` entries (default 10), never more than `maxRows - 2`. Each row is `HH:MM:SS.mmm`, the source tag, the line, cut to `bodyColumns`.
 - The time is when rearview first read the line: output files carry no times.
 - Levels: `DBG`/`DEBUG`, `INF`/`INFO`, `WRN`/`WARN`/`WARNING`, `ERR`/`ERROR`, `CRT`/`CRIT`/`CRITICAL`/`FATAL`, a word of its own. A bare word counts only in capitals; a marked one in any case: `[warn]`, `level=error`, `error:` at the line's start. Only the word takes the colour: dim, green, yellow, red, inverse red.
 - A task's end is one dim row: `── <command> exited <code> after <age> ──`, or `done`/`failed`/`killed` when the code is 0 or unknown. The code comes from the notification's summary.

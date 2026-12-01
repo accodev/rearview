@@ -188,13 +188,15 @@ export function streamLines(view: View, width: number, style: Style, options: St
   const w = options.width ?? cells
   const rows = Math.max(1, options.rows ?? ROWS)
   if (width <= 0) return []
-  if (view.sources.length === 0) return [titleRow(view, width, style, w), style.fg('dim', cut('No background tasks.', width, w))]
+  // The mockup's dim dashed rule above the title: a Box border would draw all four sides.
+  const rule = style.fg('dim', '╌'.repeat(width))
+  if (view.sources.length === 0) return [rule, titleRow(view, width, style, w), style.fg('dim', cut('No background tasks.', width, w))]
   const shown = view.entries.slice(-rows)
   const tagW = Math.min(TAG_MAX, Math.max(0, ...shown.map((e) => w(e.tag))))
   // The time goes first when the row is narrow, then the tag.
   const time = width >= 12 + 1 + tagW + 1 + 10
   const tagged = width >= tagW + 1 + 10
-  const out = [titleRow(view, width, style, w)]
+  const out = [rule, titleRow(view, width, style, w)]
   for (const e of shown) {
     let row = ''
     let used = 0

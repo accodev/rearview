@@ -21,7 +21,7 @@ The stream is one merged log, in the order rearview read the lines. Each row has
 
 A subagent's rows are its tool calls only, such as `→ Read src/auth/token.ts`. Its prose stays out. A task's end is one dim row: `── npm run build exited 1 after 6s ──`, with the exit code only when it is not 0, else `done`, `failed` or `killed`.
 
-The title row says `rearview` and lists the sources in their colours. A source stays in the list 30 seconds after its task ends.
+A dim dashed rule (`╌`) runs across the full width above the title row. The title row says `rearview` and lists the sources in their colours. A source stays in the list 30 seconds after its task ends.
 
 In Claude Code the stream is a row of the band above the prompt. Other mods draw rows there too: rearview moves its row under theirs and keeps theirs in their order. When you collapse the band (`[-]`, ctrl+x ctrl+a), the newest line and the error count go to the status line:
 

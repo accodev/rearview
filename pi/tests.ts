@@ -10,7 +10,7 @@ import rearview, { readSettings } from './index.ts'
 const plain: Style = { fg: (_t, s) => s, source: (_c, s) => s, bold: (s) => s }
 const text = (t: string) => ({ content: [{ type: 'text', text: t }] })
 // Rows without their time.
-const bodies = (lines: string[]) => lines.slice(1).map((l) => l.slice(13))
+const bodies = (lines: string[]) => lines.slice(2).map((l) => l.slice(13))
 
 test('a tool call streams only its new lines, then its end row with the exit code, and leaves the legend after 30 s', () => {
   const s = emptyStream()
@@ -21,10 +21,10 @@ test('a tool call streams only its new lines, then its end row with the exit cod
   assert.equal(updateCall(s, 't1', text('a\nINF b\n\x1b[32mc\x1b[0m\n 50%\r100%\nd\n'), 1_000), false)
   assert.equal(finishCall(s, 't1', text('a\nINF b\nc\n 50%\r100%\nd\ne\n\nCommand exited with code 2'), true, 6_400), true)
   assert.deepEqual(bodies(streamLines(view(s), 60, plain, { rows: 10 })), ['dev a', 'dev INF b', 'dev c', 'dev 100%', 'dev d', 'dev e', 'dev ── npm run dev exited 2 after 6s ──'])
-  assert.match(streamLines(view(s), 60, plain)[0]!, /^rearview ● npm run dev$/)
+  assert.match(streamLines(view(s), 60, plain)[1]!, /^rearview ● npm run dev$/)
   assert.equal(prune(s, 36_399), false)
   assert.equal(prune(s, 36_400), true)
-  assert.deepEqual(streamLines(view(s), 60, plain), ['rearview', 'No background tasks.'])
+  assert.deepEqual(streamLines(view(s), 60, plain), ['╌'.repeat(60), 'rearview', 'No background tasks.'])
 })
 
 // Pi's bash tool: the output from line 1, cut to its last `max` lines, with details.truncation then.
@@ -96,10 +96,10 @@ test('the stream shows the newest rows, keeps BUFFER entries, and colours only t
   updateCall(s, 't', text(Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n') + '\n'), 0)
   assert.equal(s.entries.length, BUFFER)
   assert.deepEqual(bodies(streamLines(view(s), 40, plain, { rows: 2 })), ['test line 298', 'test line 299'])
-  assert.equal(streamLines(view(s), 40, plain).length, 11)
+  assert.equal(streamLines(view(s), 40, plain).length, 12)
   const tag: Style = { fg: (t, x) => `<${t}>${x}</>`, source: (c, x) => `[${c}]${x}`, bold: (x) => x }
   const v: View = { sources: [{ key: 'k', tag: 'dev', title: 'npm run dev', color: 3 }], entries: [{ at: 0, source: 'k', tag: 'dev', color: 3, kind: 'line', text: 'a [warn] b' }] }
-  assert.match(streamLines(v, 60, tag)[1]!, /\[3\]dev a \[<wrn>warn<\/>\] b$/)
+  assert.match(streamLines(v, 60, tag)[2]!, /\[3\]dev a \[<wrn>warn<\/>\] b$/)
 })
 
 test('the collapsed ticker names the newest line and the errors', () => {
@@ -167,7 +167,7 @@ test('/rearview toggles the Pi stream, which shows the idle text and reads its r
     await p.handlers.session_start!({}, p.ctx)
     assert.equal(p.draw(), undefined)
     await p.commands.rearview!.handler('', p.ctx)
-    assert.deepEqual(p.draw(), ['rearview', 'No background tasks.'])
+    assert.deepEqual(p.draw(), ['╌'.repeat(40), 'rearview', 'No background tasks.'])
     await p.handlers.tool_execution_start!({ toolCallId: 't', toolName: 'bash', args: { command: 'ls' } }, p.ctx)
     await p.handlers.tool_execution_update!({ toolCallId: 't', partialResult: text('a\nb\n') }, p.ctx)
     assert.deepEqual(bodies(p.draw()!), ['ls b'])

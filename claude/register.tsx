@@ -245,7 +245,7 @@ export const register: Register = (on, options) => {
     setTicker($, e.props.isCollapsed ? ticker(view) : undefined)
     const { Box, Text } = $.ui.resolve(e)
     const isTerminal = e.surface === 'terminal'
-    const rows = Math.max(1, Math.min(settings.rows, e.props.maxRows - 1))
+    const rows = Math.max(1, Math.min(settings.rows, e.props.maxRows - 2))
     const lines = streamLines(view, Math.max(1, e.props.bodyColumns), markStyle, { rows })
     return (
       <Box flexDirection="column">
