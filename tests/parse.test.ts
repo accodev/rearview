@@ -140,3 +140,10 @@ test('a slash joins counts and results, never path parts; Maven and Gradle resul
   expect(marks('[INFO] BUILD FAILURE')).toEqual([['INFO', 'inf'], ['FAILURE', 'err']])
   expect(marks('BUILD SUCCESSFUL in 4s')).toEqual([['SUCCESSFUL', 'inf'], ['4s', 'dim']])
 })
+
+test('words inside a URL or a path of counts stay plain; the URL keeps its mark', () => {
+  expect(marks('see https://ci.io/runs/42/failed')).toEqual([['https://ci.io/runs/42/failed', 'url']])
+  expect(marks('https://x.io/a?status=error')).toEqual([['https://x.io/a?status=error', 'url']])
+  expect(marks('GET /api/v1/jobs/123/failed')).toEqual([])
+  expect(marks('3 passed/1 failed')).toEqual([['passed', 'inf'], ['failed', 'err']])
+})

@@ -200,6 +200,15 @@ test('a URL cut at the band edge stays underlined up to the cut', () => {
   assert.deepEqual(got.at(-1), { text: '…' })
 })
 
+test('a 3000-column row of slashed results draws fast and keeps the URL underlined', () => {
+  const v = (text: string): View => ({ sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text }] })
+  const t0 = Date.now()
+  streamLines(v('1/failed '.repeat(400) + 'a/'.repeat(1000) + 'failed'), 3000, markStyle)
+  assert.ok(Date.now() - t0 < 100, `${Date.now() - t0} ms`)
+  const got = runs(streamLines(v('see https://ci.io/runs/42/failed'), 80, markStyle)[2]!)
+  assert.deepEqual(got.at(-1), { text: 'https://ci.io/runs/42/failed', underline: true })
+})
+
 test('markStyle lines turn back into runs with their tones and sources', () => {
   assert.deepEqual(runs(markStyle.bold('a') + 'b' + markStyle.fg('crt', 'C') + markStyle.source(4, 'dev')), [
     { text: 'a', bold: true }, { text: 'b' }, { text: 'C', tone: 'crt' }, { text: 'dev', source: 4 },

@@ -155,23 +155,34 @@ const W = '(?<![A-Za-z0-9_.-])'
 const E = '(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])'
 const S = (chars: string) => `(?<![A-Za-z0-9])[${chars}](?![A-Za-z0-9])`
 const HIGHLIGHTS: [RegExp, Mark][] = [
+  // URLs first: a word inside one (`/runs/42/failed`, `?status=error`) is part of the address.
+  [/https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]/g, 'url'],
   [new RegExp(`${W}(?:error|Error|failed|FAIL|FAILED|failure|FAILURE|[A-Za-z0-9_]*Error|TS\\d{4})${E}|${W}ERR!|${S('✗×')}`, 'g'), 'err'],
   [new RegExp(`${W}(?:warn|warning|WARN|deprecated)${E}`, 'g'), 'wrn'],
   [new RegExp(`${W}(?:PASS|passed|ready|success|succeeded|SUCCESS|SUCCESSFUL)${E}|${S('✓')}`, 'g'), 'inf'],
   // Not the tail of a version: `v1.0.6s` has a dot before `6s`.
   [new RegExp(`(?<![A-Za-z0-9_.])\\d+(?:\\.\\d+)?\\s?m?s${E}`, 'g'), 'dim'],
-  [/https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]/g, 'url'],
 ]
 
 const WORD_MARKS = new Set<Mark>(['err', 'wrn', 'inf'])
-const isWord = (token: string) => HIGHLIGHTS.slice(0, 3).some(([re]) => [...token.matchAll(re)].some((m) => m[0] === token))
+const isWord = (token: string) => HIGHLIGHTS.slice(1, 4).some(([re]) => [...token.matchAll(re)].some((m) => m[0] === token))
 
-// The run of non-space, non-`/` characters on one side of a `/` next to a match is a count or a
-// highlight word: then the `/` joins two results, not the parts of a path.
+// The token on the other side of a `/` next to a match is a count or a highlight word, and ends at a
+// space or the line's edge: then the `/` joins two results (`3 passed/1 failed`). A token that ends
+// at another `/` is a path part (`/jobs/123/failed`). The walks read only the token, never the prefix.
+const isSpace = (c: string | undefined) => c === undefined || /\s/.test(c)
 function slashOk(line: string, a: number, b: number): boolean {
   const side = (token: string) => /^\d+$/.test(token) || isWord(token)
-  if (line[a - 1] === '/' && !side(/[^\s/]*$/.exec(line.slice(0, a - 1))![0])) return false
-  if (line[b] === '/' && !side(/^[^\s/]*/.exec(line.slice(b + 1))![0])) return false
+  if (line[a - 1] === '/') {
+    let i = a - 2
+    while (i >= 0 && !isSpace(line[i]) && line[i] !== '/') i--
+    if (line[i] === '/' || !side(line.slice(i + 1, a - 1))) return false
+  }
+  if (line[b] === '/') {
+    let j = b + 1
+    while (j < line.length && !isSpace(line[j]) && line[j] !== '/') j++
+    if (line[j] === '/' || !side(line.slice(b + 1, j))) return false
+  }
   return true
 }
 
