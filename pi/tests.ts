@@ -35,6 +35,14 @@ test('a foreground bash call shows its source, its lines live and its end row', 
   assert.deepEqual(bodies(streamLines(view(s), 80, plain)), ['build compiling', 'build ERROR boom', 'build ── cd web && npm run build exited 2 after 2s ──'])
 })
 
+test('blank lines of a tool call never enter the log', () => {
+  const s = emptyStream()
+  startCall(s, 'b', 'bash', { command: 'make' }, 0)
+  updateCall(s, 'b', text('a\n\n   \n\x1b[0m\nb\n'), 100)
+  finishCall(s, 'b', text('a\n\n   \n\x1b[0m\nb\n\n\nc\n\n'), false, 1_000)
+  assert.deepEqual(s.entries.filter((e) => e.kind === 'line').map((e) => e.text), ['a', 'b', 'c'])
+})
+
 // Pi's bash tool: the output from line 1, cut to its last `max` lines, with details.truncation then.
 const window = (all: string[], max: number) => {
   const shown = all.slice(-max)

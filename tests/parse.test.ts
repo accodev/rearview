@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { cleanLine, parseNotification, parseStart, readPlan, toolLine, FIRST_READ, READ_MAX } from '../claude/parse.ts'
-import { endText, levelOf, sourceTag } from '../claude/stream.ts'
+import { endText, lineEntries, levelOf, sourceTag } from '../claude/stream.ts'
 
 const START = 'Command running in background with ID: btlb50s1a. Output is being written to: /tmp/claude-1001/-home-me-code/0f1e/tasks/btlb50s1a.output'
 
@@ -94,4 +94,9 @@ test('a notification carries the exit code its summary names', () => {
 
 test('a tab becomes spaces', () => {
   expect(cleanLine('a\tb')).toBe('a  b')
+})
+
+test('blank and whitespace lines never enter the log', () => {
+  const from = { key: 'k', tag: 'dev', color: 0 }
+  expect(lineEntries(from, ['a', '', '   ', '\x1b[0m', ' \r ', 'b'], 0).map((e) => e.text)).toEqual(['a', 'b'])
 })

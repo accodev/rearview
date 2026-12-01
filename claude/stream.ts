@@ -141,7 +141,9 @@ export function push(entries: readonly Entry[], add: readonly Entry[]): Entry[] 
 }
 
 export const entry = (from: From, kind: Entry['kind'], text: string, at: number): Entry => ({ at, source: from.key, tag: from.tag, color: from.color, kind, text })
-export const lineEntries = (from: From, lines: readonly string[], at: number): Entry[] => lines.map((l) => entry(from, 'line', cleanLine(l), at))
+// A blank line would draw as an empty row at the bottom of the stream, so none enters the log.
+export const lineEntries = (from: From, lines: readonly string[], at: number): Entry[] =>
+  lines.map(cleanLine).filter((l) => l.trim() !== '').map((l) => entry(from, 'line', l, at))
 
 // `── npm run build exited 1 after 6s ──`, `── npm test done after 7s ──`.
 // Without `ms` the row names no age: a foreground call's transcript rows carry no times.
