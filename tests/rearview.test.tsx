@@ -146,7 +146,11 @@ test('the rows setting caps the log rows; collapsed, the newest line goes to the
   let ui = await $.ui.mount({ ...band(), surface: 'terminal' })
   expect((await rows(ui)).slice(1).map((r) => r.slice(13))).toEqual(['b1 ERROR c', 'b1 d'])
   await ui.unmount()
+  // The rule, the title and one row need 3 rows: with 2 the band draws nothing of rearview.
   ui = await $.ui.mount({ ...band({ maxRows: 2 }), surface: 'terminal' })
+  expect(await rows(ui)).toEqual([])
+  await ui.unmount()
+  ui = await $.ui.mount({ ...band({ maxRows: 3 }), surface: 'terminal' })
   expect(await rows(ui)).toHaveLength(2)
   await ui.unmount()
 
@@ -279,7 +283,7 @@ test('a foreground call already in the stored list is not logged again', async (
   const clock = mock.clock(on)
   const { add } = engine(on)
   add({ role: 'user', text: 'hi' })
-  const stored: Record<string, unknown> = { isOn: { shape: 'on-1', value: true }, foreground: { shape: 'foreground-1', value: ['f1'] } }
+  const stored: Record<string, unknown> = { isOn: { shape: 'on-1', value: true }, foreground: { shape: 'foreground-2', value: ['f1'] } }
   let version = 1
   on('state.get', (_, e) => ({ value: { value: stored[(e as { key: string }).key], version } }) as never)
   on('state.set', (_, e) => {
@@ -291,6 +295,45 @@ test('a foreground call already in the stored list is not logged again', async (
   await clock.settle()
   add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'f1', tool: 'Bash', input: { command: 'ls' } }] })
   add({ role: 'user', text: '', toolResults: [{ tool_use_id: 'f1', text: 'a.txt', isError: false }] })
+  await clock.advance(1500)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect(await rows(ui)).toEqual(['rearview', 'No background tasks.'])
+  await ui.unmount()
+})
+
+test('after a reload the first read logs a foreground call the stored list does not hold', async ($, on) => {
+  const clock = mock.clock(on)
+  const { add } = engine(on)
+  // Copies the engine's stored `{ shape, value }` wrapper; the test breaks if that wrapper changes.
+  const stored: Record<string, unknown> = { isOn: { shape: 'on-1', value: true }, foreground: { shape: 'foreground-2', value: ['old'] } }
+  let version = 1
+  on('state.get', (_, e) => ({ value: { value: stored[(e as { key: string }).key], version } }) as never)
+  on('state.set', (_, e) => {
+    const s = e as { key: string; value: unknown }
+    stored[s.key] = s.value
+    return { value: { isSet: true, version: ++version } } as never
+  })
+  for (const id of ['old', 'new']) {
+    add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: id, tool: 'Bash', input: { command: `echo ${id}` } }] })
+    add({ role: 'user', text: '', toolResults: [{ tool_use_id: id, text: id, isError: false }] })
+  }
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  await clock.advance(1500)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect((await rows(ui)).slice(1).map((r) => r.slice(13))).toEqual(['echo new', 'echo ── echo new done ──'])
+  await ui.unmount()
+  expect((stored.foreground as { value: string[] }).value).toEqual(['old', 'new'])
+})
+
+test('the first read of a session takes the foreground calls already ended as logged', async ($, on) => {
+  const clock = mock.clock(on)
+  const { add, toggle } = engine(on)
+  add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'f0', tool: 'Bash', input: { command: 'ls' } }] })
+  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 'f0', text: 'a.txt', isError: false }] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
+  await clock.settle()
   await clock.advance(1500)
   const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
   expect(await rows(ui)).toEqual(['rearview', 'No background tasks.'])

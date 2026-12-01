@@ -47,6 +47,6 @@ export type RearviewEntry = {
 
 declare module 'claude-code' {
   interface PluginState {
-    rearview: { tasks: Shaped<RearviewTask[]>; log: Shaped<RearviewEntry[]>; foreground: Shaped<string[]>; isOn: Shaped<boolean> }
+    rearview: { tasks: Shaped<RearviewTask[]>; log: Shaped<RearviewEntry[]>; foreground: Shaped<string[] | null>; isOn: Shaped<boolean> }
   }
 }

@@ -11,7 +11,8 @@ const LINGER_MS = 30_000
 const tasks = atom({ plugin: 'rearview', key: 'tasks' } as const, [], { shape: 'tasks-5' })
 const log = atom({ plugin: 'rearview', key: 'log' } as const, [], { shape: 'log-1' })
 // Foreground Bash calls already logged, newest FOREGROUND_IDS, so a reload logs none twice.
-const foreground = atom({ plugin: 'rearview', key: 'foreground' } as const, [], { shape: 'foreground-1' })
+// null until the first read of the session: that read takes the calls already ended as logged.
+const foreground = atom({ plugin: 'rearview', key: 'foreground' } as const, null, { shape: 'foreground-2' })
 const isOn = atom({ plugin: 'rearview', key: 'isOn' } as const, false, { shape: 'on-1' })
 
 type Settings = { rows: number; pollMs: number }
@@ -37,7 +38,8 @@ let isBusy = false
 let isRemote = false
 let tickerText: string | undefined
 let lastUuid: string | undefined
-// Each Bash call's command, by its tool_use_id, for the start line that names the shell.
+// Each Bash call's command, by its tool_use_id. After a hot reload the first read takes the newest 4096
+// rows again, so the tool_use rows of results still to come are read again too.
 const commands = new Map<string, string>()
 
 const FOREGROUND_LINES = 20
@@ -53,8 +55,13 @@ function addForeground(list: RearviewTask[], id: string, command: string, text: 
   const raw = typeof r.stdout === 'string' || typeof r.stderr === 'string'
     ? [r.stdout, r.stderr].filter((x): x is string => typeof x === 'string' && x !== '').join('\n')
     : text.replace(EXIT_CODE, '')
-  const lines = raw.split('\n').map(cleanLine).filter((l, i, all) => l !== '' || all.slice(i).some((x) => x !== ''))
-  while (lines[0] === '') lines.shift()
+  const lines = raw.split('\n').map(cleanLine)
+  let end = lines.length
+  while (end > 0 && lines[end - 1] === '') end--
+  let begin = 0
+  while (begin < end && lines[begin] === '') begin++
+  lines.splice(end)
+  lines.splice(0, begin)
   const code = EXIT_CODE.exec(text)
   const title = cleanLine(command.split('\n')[0]!)
   const task: RearviewTask = {
@@ -79,7 +86,9 @@ function endShell(list: RearviewTask[], id: string, status: RearviewStatus, now:
 }
 
 // Start lines and notifications in the rows, oldest first. A shell that ended before the first read stays out.
-function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isFirst: boolean, out: Entry[], logged: Set<string>): RearviewTask[] {
+type Ended = { id: string; command: string; text: string; record: unknown; isError: boolean }
+
+function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isFirst: boolean, ended1: Ended[]): RearviewTask[] {
   const ended = new Set<string>()
   const background = new Set<string>()
   for (const row of rows) {
@@ -104,16 +113,14 @@ function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isF
       }
     }
   }
-  // Calls that ended before the first read stay out, as background shells do.
+  // Foreground calls that ended; readTranscript decides which are new.
   for (const row of rows) {
-    if (row.role !== 'user' || isFirst) continue
+    if (row.role !== 'user') continue
     for (const r of row.toolResults ?? []) {
       const command = commands.get(r.tool_use_id)
       const rec = r.result as { backgroundTaskId?: unknown } | undefined
-      if (command === undefined || background.has(r.tool_use_id) || rec?.backgroundTaskId !== undefined || logged.has(r.tool_use_id)) continue
-      if (parseStart(r.text)) continue
-      logged.add(r.tool_use_id)
-      list = addForeground(list, r.tool_use_id, command, r.text, r.result, r.isError, now, out)
+      if (command === undefined || background.has(r.tool_use_id) || rec?.backgroundTaskId !== undefined || parseStart(r.text)) continue
+      ended1.push({ id: r.tool_use_id, command, text: r.text, record: r.result, isError: r.isError })
     }
   }
   return isFirst ? list.filter((t) => !ended.has(t.key)) : list
@@ -130,10 +137,18 @@ async function readTranscript($: EngineInterface, list: RearviewTask[], now: num
   const rows = got as SessionMessage[]
   const tail = rows.at(-1)?.uuid
   if (tail) lastUuid = tail
-  const logged = new Set(await read($, foreground))
-  const size = logged.size
-  list = scanRows(list, rows, now, isFirst, out, logged)
-  if (logged.size !== size) await update($, foreground, () => [...logged].slice(-FOREGROUND_IDS))
+  const ended: Ended[] = []
+  list = scanRows(list, rows, now, isFirst, ended)
+  const stored = await read($, foreground)
+  // The session's first read takes what already ended as logged; after a reload or a compaction the
+  // stored IDs say what is new.
+  const fresh = stored === null ? [] : ended.filter((c) => !stored.includes(c.id))
+  if (stored === null || fresh.length) {
+    // The IDs are saved before any row is built: a failed write logs nothing, not the rows twice.
+    const ids = [...new Set([...(stored ?? []), ...ended.map((c) => c.id)])].slice(-FOREGROUND_IDS)
+    await update($, foreground, () => ids)
+  }
+  for (const c of fresh) list = addForeground(list, c.id, c.command, c.text, c.record, c.isError, now, out)
   return list
 }
 
@@ -291,7 +306,9 @@ export const register: Register = (on, options) => {
     setTicker($, e.props.isCollapsed ? ticker(view) : undefined)
     const { Box, Text } = $.ui.resolve(e)
     const isTerminal = e.surface === 'terminal'
-    const rows = Math.max(1, Math.min(settings.rows, e.props.maxRows - 2))
+    // The rule, the title and one row: a band with less room gets nothing.
+    if (e.props.maxRows < 3) return next(e)
+    const rows = Math.min(settings.rows, e.props.maxRows - 2)
     const lines = streamLines(view, Math.max(1, e.props.bodyColumns), markStyle, { rows })
     return (
       <Box flexDirection="column">
