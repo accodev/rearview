@@ -32,10 +32,13 @@ const TAG_MAX = 12
 const SGR = /\x1b\[[0-9;]*m/g
 const ZERO = /^[\p{Mn}\p{Me}\p{Cc}\u{200b}-\u{200f}\u{fe00}-\u{fe0f}]$/u
 const PICTO = /^\p{Extended_Pictographic}$/u
+// Emoji a terminal draws as a picture on its own (`✅`, `❌`, `⭐`, `⏳`): two cells. `❤`, `✓`, `⚠`, `➜` are text.
+const EMOJI = /^\p{Emoji_Presentation}$/u
 
 // East Asian wide and fullwidth letters and emoji take two cells, marks and joiners none, as wcwidth has it.
 function charCells(ch: string): number {
   if (ZERO.test(ch)) return 0
+  if (EMOJI.test(ch)) return 2
   const c = ch.codePointAt(0)!
   if (
     (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf && c !== 0x303f) || (c >= 0xac00 && c <= 0xd7a3) ||
@@ -76,7 +79,14 @@ function clusterCells(g: string): number {
   return Math.max(0, ...cps.map(charCells))
 }
 
-export const cells = (s: string): number => graphemes(s.replace(SGR, '')).reduce((n, g) => n + clusterCells(g), 0)
+// Printable ASCII is one cell a character, with no segmenting; one code point is one cluster.
+const ASCII = /^[\x20-\x7e]*$/
+export function cells(s: string): number {
+  s = s.replace(SGR, '')
+  if (ASCII.test(s)) return s.length
+  if (s.length <= 2 && [...s].length === 1) return charCells(s)
+  return graphemes(s).reduce((n, g) => n + clusterCells(g), 0)
+}
 
 type Measure = (s: string) => number
 

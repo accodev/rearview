@@ -219,7 +219,9 @@ test('a cut URL in a slashed path keeps its underline', () => {
   assert.deepEqual(runs(streamLines(v, 80, markStyle)[2]!).at(-1), { text: 'https://ci.io/runs/42/failed', underline: true })
 })
 
-const CLUSTERS = ['❤️', '1️⃣', '👨‍👩‍👧', '👩🏽‍💻', '🇮🇹', '🇯🇵', '👍🏿', '中文', '한', 'ｗ', 'é', 'a', ' ', 'error', '✓']
+const CLUSTERS = ['❤️', '1️⃣', '👨‍👩‍👧', '👩🏽‍💻', '🇮🇹', '🇯🇵', '👍🏿', '中文', '한', 'ｗ', 'é', 'a', ' ', 'error', '✓', '✅']
+// Every whole cluster a row may hold: the samples' and the row chrome's (rule, title, tag, time).
+const WHOLE = new Set([...CLUSTERS.flatMap(graphemes), ...graphemes('╌●rearview x 0123456789:.…')])
 
 // Rows never pass the width pi-tui measures, and a cut never splits a cluster: pi-tui throws on a
 // line wider than the terminal.
@@ -230,11 +232,21 @@ test('rows with emoji clusters and CJK never pass the width and never split a cl
     for (const line of streamLines(v, width, plain, { width: visibleWidth })) {
       assert.ok(visibleWidth(line) <= width, `${JSON.stringify(line)} at ${width}`)
       const body = line.endsWith('…') ? line.slice(0, -1) : line
-      for (const g of graphemes(body)) assert.ok(CLUSTERS.some((c) => c.includes(g)) || /^[0-9:. x…→-]$/.test(g) || g === 'rearview'[0] || /^[a-zé ]$/i.test(g) || /^[╌●]$/.test(g) || /^\p{L}$/u.test(g), JSON.stringify(g))
+      for (const g of graphemes(body)) assert.ok(WHOLE.has(g), JSON.stringify(g))
     }
     for (const line of streamLines(v, width, plain)) assert.ok(cells(line) <= width)
   }))
   for (const c of CLUSTERS) assert.equal(cells(c), visibleWidth(c), c)
+})
+
+test('a single-code-point emoji takes two cells, so a row of them stays in its width', () => {
+  assert.equal(cells('✅'.repeat(10)), 20)
+  assert.equal(cells('❤✓⚠➜'), 4)
+  const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: '✅'.repeat(50) }] }
+  for (const width of [5, 20, 41]) for (const line of streamLines(v, width, plain)) {
+    assert.ok(cells(line) <= width)
+    assert.ok(visibleWidth(line) <= width)
+  }
 })
 
 test('markStyle lines turn back into runs with their tones and sources', () => {
