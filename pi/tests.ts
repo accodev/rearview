@@ -1,101 +1,191 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fc from 'fast-check'
-import { appendTail, cleanLine, emptyTail, parseNotification, parseStart, tailRows } from '../claude/parse.ts'
-import { endCall, lastLines, prune, resultText, startCall, subagentLines, updateCall, type Tasks } from './panel.ts'
 import { visibleWidth } from '@earendil-works/pi-tui'
+import { cleanLine, parseNotification, parseStart } from '../claude/parse.ts'
+import { BUFFER, cells, levelOf, markStyle, runs, sourceTag, streamLines, ticker, type Entry, type Style, type View } from '../claude/stream.ts'
+import { emptyStream, finishCall, prune, startCall, subagentTools, updateCall, view } from './panel.ts'
 import rearview, { readSettings } from './index.ts'
-import { cells, markStyle, paneLines, runs, type Style as PaneStyle } from '../claude/pane.ts'
 
-const plain: PaneStyle = { fg: (_t, s) => s, badge: (_t, s) => s, bold: (s) => s }
-const max = { bashLines: 2, agentLines: 5 }
+const plain: Style = { fg: (_t, s) => s, source: (_c, s) => s, bold: (s) => s }
+const text = (t: string) => ({ content: [{ type: 'text', text: t }] })
+// Rows without their time.
+const bodies = (lines: string[]) => lines.slice(1).map((l) => l.slice(13))
 
-test('a running call shows its header and its last lines, then lingers 30 s', () => {
-  const tasks: Tasks = new Map()
-  startCall(tasks, 't1', 'bash', { command: 'npm test\n--watch' }, 0)
-  const partial = { content: [{ type: 'text', text: 'a\nb\n\x1b[32mc\x1b[0m\n 50%\r100%\n' }] }
-  assert.equal(updateCall(tasks, 't1', partial, max, 0), true)
-  assert.equal(updateCall(tasks, 't1', partial, max, 0), false)
-  assert.deepEqual(tasks.get('t1')!.lines, ['c', '100%'])
-  assert.equal(tasks.get('t1')!.title, 'npm test')
-  assert.equal(updateCall(tasks, 'other', partial, max, 0), false)
-  assert.equal(endCall(tasks, 't1', true, 5_000), true)
-  assert.equal(tasks.get('t1')!.status, 'failed')
-  assert.equal(prune(tasks, 34_999), false)
-  assert.equal(prune(tasks, 35_000), true)
-  assert.equal(tasks.size, 0)
+test('a tool call streams only its new lines, then its end row with the exit code, and leaves the legend after 30 s', () => {
+  const s = emptyStream()
+  startCall(s, 't1', 'bash', { command: 'npm run dev\n--watch' }, 0)
+  // Pi sends the whole output so far each time.
+  assert.equal(updateCall(s, 't1', text('a\nINF b\n\x1b[32mc\x1b[0m\n 50%'), 0), true)
+  assert.equal(updateCall(s, 't1', text('a\nINF b\n\x1b[32mc\x1b[0m\n 50%\r100%\nd\n'), 1_000), true)
+  assert.equal(updateCall(s, 't1', text('a\nINF b\n\x1b[32mc\x1b[0m\n 50%\r100%\nd\n'), 1_000), false)
+  assert.equal(finishCall(s, 't1', text('a\nINF b\nc\n 50%\r100%\nd\ne\n\nCommand exited with code 2'), true, 6_400), true)
+  assert.deepEqual(bodies(streamLines(view(s), 60, plain, { rows: 10 })), ['dev a', 'dev INF b', 'dev c', 'dev 100%', 'dev d', 'dev e', 'dev ── npm run dev exited 2 after 6s ──'])
+  assert.match(streamLines(view(s), 60, plain)[0]!, /^rearview ● npm run dev$/)
+  assert.equal(prune(s, 36_399), false)
+  assert.equal(prune(s, 36_400), true)
+  assert.deepEqual(streamLines(view(s), 60, plain), ['rearview', 'No background tasks.'])
 })
 
-const sub = (status: string) => ({
+// Pi's bash tool: the output from line 1, cut to its last `max` lines, with details.truncation then.
+const window = (all: string[], max: number) => {
+  const shown = all.slice(-max)
+  const t = all.length > max ? { details: { truncation: { truncated: true, totalLines: all.length, outputLines: shown.length } } } : {}
+  return { ...text(shown.join('\n') + '\n'), ...t }
+}
+
+test('a long output logs each line once, past 200 lines and past the 2,000-line cut', () => {
+  for (const total of [250, 2_600]) {
+    const s = emptyStream()
+    startCall(s, 'b', 'bash', { command: 'make' }, 0)
+    const all = Array.from({ length: total }, (_, i) => `line ${i}`)
+    const logged: string[] = []
+    // Each read has its own time, so a read's new rows are the ones with that time.
+    for (let at = 50; at <= total; at += 50) {
+      updateCall(s, 'b', window(all.slice(0, at), 2_000), at)
+      logged.push(...s.entries.filter((e) => e.at === at).map((e) => e.text))
+    }
+    finishCall(s, 'b', { ...window(all, 2_000), content: [{ type: 'text', text: `${all.slice(-2_000).join('\n')}\n\n[Showing lines ${total - 1_999}-${total} of ${total}]` }] }, false, 9_000)
+    assert.deepEqual(s.entries.filter((e) => e.at === 9_000).map((e) => e.kind), ['end'])
+    assert.deepEqual(logged, all, `total ${total}`)
+    assert.deepEqual(bodies(streamLines(view(s), 60, plain, { rows: 2 })), [`make line ${total - 1}`, 'make ── make done after 9s ──'])
+  }
+})
+
+test('a tool that sent no partial result logs only its end row', () => {
+  const s = emptyStream()
+  startCall(s, 'r', 'read', { path: 'big.ts' }, 0)
+  finishCall(s, 'r', text(Array.from({ length: 500 }, (_, i) => `const x${i} = ${i}`).join('\n')), false, 1_000)
+  assert.deepEqual(s.entries.map((e) => e.kind), ['end'])
+})
+
+const sub = (rs: { agent: string; task: string; status: string; exitCode?: number | null; tools?: string[] }[]) => ({
   content: [{ type: 'text', text: '(running...)' }],
-  details: { mode: 'single', isError: false, results: [{ agent: 'scout', task: 'find auth code\nmore', status, exitCode: status === 'completed' ? 0 : null, messages: [
-    { role: 'assistant', content: [{ type: 'text', text: 'Looking around.' }, { type: 'toolCall', name: 'read', arguments: { path: 'src/x.ts' } }] },
-    { role: 'toolResult', content: [{ type: 'text', text: 'file body' }] },
-    { role: 'assistant', content: [{ type: 'toolCall', name: 'grep', arguments: { pattern: '"refresh"' } }] },
-  ] }] },
+  details: { mode: 'parallel', isError: false, results: rs.map((r) => ({ agent: r.agent, task: r.task, status: r.status, exitCode: r.exitCode ?? null, messages: [
+    { role: 'assistant', content: [{ type: 'text', text: 'Looking around.' }, ...(r.tools ?? []).map((name) => ({ type: 'toolCall', name, arguments: { path: 'src/x.ts' } }))] },
+  ] })) },
 })
 
-test('a subagent tool call shows each subagent with its tool calls only', () => {
-  const tasks: Tasks = new Map()
-  startCall(tasks, 'c1', 'subagent', { agent: 'scout', task: 'find auth code' }, 0)
-  assert.equal(updateCall(tasks, 'c1', sub('running'), max, 1_000), true)
-  assert.equal(tasks.has('c1'), false)
-  const t = tasks.get('c1#0')!
-  assert.deepEqual([t.kind, t.title, t.status, t.startedAt, t.lines], ['scout', 'find auth code', 'running', 0, ['read src/x.ts', 'grep "refresh"']])
-  assert.equal(updateCall(tasks, 'c1', sub('running'), max, 2_000), false)
-  updateCall(tasks, 'c1', sub('completed'), max, 3_000)
-  assert.deepEqual([tasks.get('c1#0')!.status, tasks.get('c1#0')!.exit, tasks.get('c1#0')!.endedAt], ['done', 0, 3_000])
-  assert.deepEqual(subagentLines(undefined, 5), [])
+test('a subagent streams its tool calls only, with an arrow, then its end row', () => {
+  const s = emptyStream()
+  startCall(s, 'c1', 'subagent', {}, 0)
+  updateCall(s, 'c1', sub([{ agent: 'scout', task: 'find auth code\nmore', status: 'running', tools: ['read'] }]), 1_000)
+  updateCall(s, 'c1', sub([{ agent: 'scout', task: 'find auth code', status: 'running', tools: ['read', 'grep'] }]), 2_000)
+  assert.equal(s.tasks.has('c1'), false)
+  updateCall(s, 'c1', sub([{ agent: 'scout', task: 'find auth code', status: 'failed', exitCode: 2, tools: ['read', 'grep'] }]), 3_000)
+  assert.deepEqual(bodies(streamLines(view(s), 60, plain)), ['scout → read src/x.ts', 'scout → grep src/x.ts', 'scout ── find auth code exited 2 after 3s ──'])
+  assert.deepEqual(subagentTools(undefined), [])
 })
 
-test('both layouts stack every task header over its tail', () => {
-  const tasks: Tasks = new Map()
-  startCall(tasks, 't1', 'bash', { command: 'npm test' }, 0)
-  updateCall(tasks, 't1', { content: [{ type: 'text', text: 'one\ntwo' }] }, max, 0)
-  startCall(tasks, 'c1', 'subagent', {}, 0)
-  updateCall(tasks, 'c1', sub('running'), max, 0)
-  const list = [...tasks.values()]
-  assert.deepEqual(paneLines(list, 40, 'rail', plain, { now: 65_000 }), [
-    'Rearview                       2 running',
-    '─'.repeat(40),
-    '',
-    '▎ npm test                  bash · 1m 5s',
-    '▎ one',
-    '▎ two',
-    '',
-    '▎ find auth code           scout · 1m 5s',
-    '▎ read src/x.ts',
-    '▎ grep "refresh"',
+test('parallel pending subagents, an aborted one, and a chain that grows', () => {
+  const s = emptyStream()
+  startCall(s, 'p1', 'subagent', {}, 0)
+  updateCall(s, 'p1', sub([{ agent: 'a', task: 'x', status: 'pending' }, { agent: 'b', task: 'y', status: 'aborted' }]), 1_000)
+  assert.deepEqual([...s.tasks.values()].map((t) => [t.key, t.status]), [['p1#0', 'running'], ['p1#1', 'killed']])
+  startCall(s, 'k1', 'subagent', {}, 0)
+  updateCall(s, 'k1', sub([{ agent: 'a', task: 'one', status: 'completed', exitCode: 0 }]), 1_000)
+  updateCall(s, 'k1', sub([{ agent: 'a', task: 'one', status: 'completed', exitCode: 0 }, { agent: 'b', task: 'two', status: 'running', tools: ['grep'] }]), 2_000)
+  finishCall(s, 'k1', sub([{ agent: 'a', task: 'one', status: 'completed', exitCode: 0 }, { agent: 'b', task: 'two', status: 'completed', exitCode: 0, tools: ['grep'] }]), false, 3_000)
+  const rows = bodies(streamLines(view(s), 60, plain, { rows: 10 }))
+  assert.deepEqual(rows, ['b ── y killed after 1s ──', 'a ── one done after 1s ──', 'b → grep src/x.ts', 'b ── two done after 1s ──'])
+})
+
+test('the stream shows the newest rows, keeps BUFFER entries, and colours only the level word', () => {
+  const s = emptyStream()
+  startCall(s, 't', 'bash', { command: 'npm test' }, 0)
+  updateCall(s, 't', text(Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n') + '\n'), 0)
+  assert.equal(s.entries.length, BUFFER)
+  assert.deepEqual(bodies(streamLines(view(s), 40, plain, { rows: 2 })), ['test line 298', 'test line 299'])
+  assert.equal(streamLines(view(s), 40, plain).length, 11)
+  const tag: Style = { fg: (t, x) => `<${t}>${x}</>`, source: (c, x) => `[${c}]${x}`, bold: (x) => x }
+  const v: View = { sources: [{ key: 'k', tag: 'dev', title: 'npm run dev', color: 3 }], entries: [{ at: 0, source: 'k', tag: 'dev', color: 3, kind: 'line', text: 'a [warn] b' }] }
+  assert.match(streamLines(v, 60, tag)[1]!, /\[3\]dev a \[<wrn>warn<\/>\] b$/)
+})
+
+test('the collapsed ticker names the newest line and the errors', () => {
+  const e = (t: string, kind: Entry['kind'] = 'line'): Entry => ({ at: 0, source: 'k', tag: 'dev', color: 0, kind, text: t })
+  const v: View = { sources: [{ key: 'k', tag: 'dev', title: 'npm run dev', color: 0 }], entries: [e('ERR a'), e('FATAL b'), e('ERROR c'), e('DBG cache hit')] }
+  assert.match(ticker(v), /^rearview \d\d:\d\d:\d\d\.\d{3} dev DBG cache hit · 2 ERR 1 CRT$/)
+  assert.equal(ticker({ sources: [], entries: [] }), 'rearview: No background tasks.')
+})
+
+test('levels as words, source tags of chains', () => {
+  assert.equal(levelOf('x level=warning y')?.level, 'wrn')
+  assert.equal(levelOf('[CRIT] x')?.level, 'crt')
+  assert.equal(levelOf('error: no such file')?.level, 'err')
+  assert.equal(levelOf('information'), undefined)
+  assert.equal(levelOf('more info here'), undefined)
+  assert.equal(levelOf('No error found'), undefined)
+  assert.equal(sourceTag('npm run dev'), 'dev')
+  assert.equal(sourceTag('yarn build'), 'build')
+  assert.equal(sourceTag('cd web && npm run build'), 'build')
+  assert.equal(sourceTag('cd a; make || true'), 'make')
+  assert.equal(sourceTag('npm run build || exit 1'), 'build')
+  assert.equal(sourceTag("sh -c 'x && y'"), 'sh')
+})
+
+test('markStyle lines turn back into runs with their tones and sources', () => {
+  assert.deepEqual(runs(markStyle.bold('a') + 'b' + markStyle.fg('crt', 'C') + markStyle.source(4, 'dev')), [
+    { text: 'a', bold: true }, { text: 'b' }, { text: 'C', tone: 'crt' }, { text: 'dev', source: 4 },
   ])
-  const cards = paneLines(list, 40, 'cards', plain, { now: 65_000, heading: false })
-  assert.equal(cards[0], `╭${'─'.repeat(38)}╮`)
-  assert.equal(cards[1], '│  BASH  npm test                1m 5s │')
-  assert.equal(cards[2], `│ one${' '.repeat(33)} │`)
-  assert.equal(cards[6], '│  SCOUT  find auth code         1m 5s │')
-  assert.equal(cards.length, 10)
 })
 
-test('a finished task shows its exit code or its status, and a lower tail setting', () => {
-  const done = { kind: 'bash', title: 'b1', status: 'killed' as const, startedAt: 0, endedAt: 1_000, lines: ['1', '2', '3'] }
-  const lines = paneLines([done], 40, 'rail', plain, { now: 4_000, heading: false, bashLines: 2 })
-  assert.deepEqual(lines, ['▎ b1              bash · killed · 3s ago', '▎ 2', '▎ 3'])
+// pi-tui counts a tab as 3 cells and CJK and emoji as 2: every row must fit by its count.
+test('streamLines fits any text in the width, as pi-tui and as the default count it', () => {
+  const str = fc.oneof(
+    fc.string({ unit: 'binary', maxLength: 60 }),
+    fc.array(fc.constantFrom('\t', '漢', '字', '😀', '👍🏽', 'é', 'a', ' ', 'ｱ', '\u0301', 'WRN', 'error'), { maxLength: 40 }).map((c) => c.join('')),
+  )
+  const entry = fc.record({
+    at: fc.nat(10_000_000), source: fc.constant('k'), tag: fc.oneof(fc.constant('security-reviewer-for-auth'), str), color: fc.nat(20),
+    kind: fc.constantFrom('line' as const, 'tool' as const, 'end' as const), text: str.map(cleanLine),
+  })
+  const source = fc.record({ key: fc.constant('k'), tag: str, title: str, color: fc.nat(20) })
+  const style: Style = { fg: (_t, s) => `\x1b[31m${s}\x1b[0m`, source: (_c, s) => `\x1b[32m${s}\x1b[0m`, bold: (s) => `\x1b[1m${s}\x1b[0m` }
+  fc.assert(fc.property(fc.array(source, { maxLength: 4 }), fc.array(entry, { maxLength: 12 }), fc.integer({ min: 1, max: 120 }), (sources, entries, width) => {
+    const v = { sources, entries }
+    for (const line of streamLines(v, width, style, { width: visibleWidth })) assert.ok(visibleWidth(line) <= width, JSON.stringify(line))
+    for (const line of streamLines(v, width, style)) assert.ok(cells(line) <= width, JSON.stringify(line))
+  }))
 })
 
-test('a tail shorter than its cap shows every line', () => {
-  const t = { kind: 'scout', title: 'a', status: 'running' as const, startedAt: 0, lines: ['1', '2'] }
-  assert.deepEqual(paneLines([t], 30, 'rail', plain, { now: 0, heading: false, agentLines: 3 }).slice(1), ['▎ 1', '▎ 2'])
+function fakePi(settings: unknown) {
+  const handlers: Record<string, (e: any, c: any) => Promise<void>> = {}
+  const commands: Record<string, { handler: (args: string, c: any) => Promise<void> }> = {}
+  const widget: { factory?: any } = {}
+  const ctx = { mode: 'tui', ui: { setWidget: (_id: string, f: unknown) => { widget.factory = f } } }
+  const pi = { on: (ev: string, h: any) => { handlers[ev] = h }, registerCommand: (n: string, o: any) => { commands[n] = o }, getSettings: () => ({ rearview: settings }) }
+  rearview(pi as never)
+  const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s, inverse: (s: string) => s }
+  const draw = (width = 40): string[] | undefined => widget.factory?.({ requestRender: () => {} }, theme).render(width)
+  return { handlers, commands, widget, ctx, draw }
+}
+
+test('/rearview toggles the Pi stream, which shows the idle text and reads its rows setting', async () => {
+  const p = fakePi({ rows: 1 })
+  try {
+    await p.handlers.session_start!({}, p.ctx)
+    assert.equal(p.draw(), undefined)
+    await p.commands.rearview!.handler('', p.ctx)
+    assert.deepEqual(p.draw(), ['rearview', 'No background tasks.'])
+    await p.handlers.tool_execution_start!({ toolCallId: 't', toolName: 'bash', args: { command: 'ls' } }, p.ctx)
+    await p.handlers.tool_execution_update!({ toolCallId: 't', partialResult: text('a\nb\n') }, p.ctx)
+    assert.deepEqual(bodies(p.draw()!), ['ls b'])
+    await p.handlers.tool_execution_end!({ toolCallId: 't', result: text('a\nb\n'), isError: false }, p.ctx)
+    assert.match(p.draw()!.at(-1)!, /ls ── ls done after 0s ──$/)
+    let cleared = false
+    p.ctx.ui.setWidget = (_id: string, f: unknown) => { cleared = f === undefined }
+    await p.commands.rearview!.handler('', p.ctx)
+    assert.equal(cleared, true)
+  } finally {
+    await p.handlers.session_shutdown!({}, p.ctx)
+  }
 })
 
-test('markStyle lines turn back into runs with their tones', () => {
-  assert.deepEqual(runs(markStyle.bold(markStyle.fg('dim', 'a')) + 'b' + markStyle.badge('fail', 'C')), [
-    { text: 'a', tone: 'dim', bold: true }, { text: 'b' }, { text: 'C', tone: 'fail', bold: true, inverse: true },
-  ])
-})
-
-test('a result with no text content gives no lines', () => {
-  assert.equal(resultText(null), '')
-  assert.equal(resultText({ content: [{ type: 'image', data: '' }] }), '')
-  assert.deepEqual(lastLines('', 10), [])
+test('Pi settings fall back to their defaults', () => {
+  assert.deepEqual(readSettings(undefined), { rows: 10 })
+  assert.deepEqual(readSettings({ rows: 500 }), { rows: 50 })
+  assert.deepEqual(readSettings({ rows: 'x' }), { rows: 10 })
 })
 
 // The shell's output is arbitrary bytes: a cleaned line never holds a control character.
@@ -104,23 +194,6 @@ test('cleanLine leaves no escape, carriage return or newline', () => {
     assert.doesNotMatch(cleanLine(raw), /[\x00-\x08\x0a-\x1f\x7f]/)
   }))
 })
-
-// However the output is cut into reads, the tail is the same.
-test('appendTail gives the same lines for any split of the output', () => {
-  const text = fc.array(fc.constantFrom('a', 'b', '\n', '\r', ' '), { maxLength: 80 }).map((c) => c.join(''))
-  fc.assert(fc.property(text, fc.array(fc.nat(80), { maxLength: 6 }), fc.integer({ min: 1, max: 6 }), (out, cuts, max) => {
-    const at = [...new Set(cuts.map((c) => Math.min(c, out.length)))].sort((a, b) => a - b)
-    let tail = emptyTail()
-    let from = 0
-    for (const c of [...at, out.length]) {
-      tail = appendTail(tail, out.slice(from, c), max)
-      from = c
-    }
-    assert.deepEqual(tailRows(tail, max), tailRows(appendTail(emptyTail(), out, max), max))
-    assert.ok(tail.lines.length <= max)
-  }))
-})
-
 test('parseStart finds any ID and path between other words', () => {
   const id = fc.stringMatching(/^[a-z0-9]{4,12}$/)
   const dir = fc.stringMatching(/^\/[a-z0-9/_ -]{0,30}$/)
@@ -131,171 +204,16 @@ test('parseStart finds any ID and path between other words', () => {
     assert.deepEqual(parseStart(text), { id: tid, path: path.trim() })
   }))
 })
-
 test('parsers never throw on random text', () => {
   fc.assert(fc.property(fc.string({ unit: 'binary', maxLength: 300 }), (text) => {
     parseStart(text)
     for (const n of parseNotification(text)) assert.ok(['done', 'failed', 'killed'].includes(n.status))
   }))
 })
-
 test('parseNotification reads every notification in a message', () => {
   const note = fc.record({ id: fc.stringMatching(/^[a-z0-9]{3,10}$/), status: fc.constantFrom('completed', 'failed', 'killed') })
   fc.assert(fc.property(fc.array(note, { maxLength: 4 }), (notes) => {
     const text = notes.map((n) => `<task-notification>\n<task-id>${n.id}</task-id>\n<status>${n.status}</status>\n</task-notification>`).join('\nsome text\n')
     assert.deepEqual(parseNotification(text).map((n) => n.id), notes.map((n) => n.id))
   }))
-})
-
-test('paneLines fits every line in the width, in both designs', () => {
-  const style: PaneStyle = { fg: (_t, s) => `\x1b[31m${s}\x1b[39m`, badge: (_t, s) => `\x1b[7m${s}\x1b[0m`, bold: (s) => s }
-  const task = fc.record({
-    kind: fc.constantFrom('bash', 'Explore'),
-    title: fc.string({ maxLength: 80 }).map(cleanLine),
-    status: fc.constantFrom('running' as const, 'failed' as const, 'killed' as const, 'done' as const),
-    exit: fc.nat(255),
-    startedAt: fc.nat(10_000_000),
-    endedAt: fc.nat(10_000_000),
-    lines: fc.array(fc.string({ maxLength: 120 }).map(cleanLine), { maxLength: 14 }),
-  })
-  fc.assert(fc.property(fc.array(task, { maxLength: 4 }), fc.integer({ min: 30, max: 160 }), fc.constantFrom('cards' as const, 'rail' as const), (tasks, width, variant) => {
-    for (const line of paneLines(tasks, width, variant, style, { now: 10_000_000 })) assert.ok(cells(line) <= width, line)
-  }))
-})
-
-const result = (rs: { agent: string; task: string; status: string; exitCode?: number | null; tools?: string[] }[]) => ({
-  content: [{ type: 'text', text: '' }],
-  details: { mode: 'parallel', isError: false, results: rs.map((r) => ({ agent: r.agent, task: r.task, status: r.status, exitCode: r.exitCode ?? null, messages: [
-    { role: 'assistant', content: (r.tools ?? []).map((name) => ({ type: 'toolCall', name, arguments: { path: 'a' } })) },
-  ] })) },
-})
-
-test('a failed or aborted subagent shows its status word, a non-zero exit code over it', () => {
-  const tasks: Tasks = new Map()
-  startCall(tasks, 'c1', 'subagent', {}, 0)
-  updateCall(tasks, 'c1', result([
-    { agent: 'a', task: 'x', status: 'failed', exitCode: 0 },
-    { agent: 'b', task: 'y', status: 'aborted' },
-    { agent: 'c', task: 'z', status: 'failed', exitCode: 3 },
-  ]), max, 1_000)
-  const heads = paneLines([...tasks.values()], 40, 'rail', plain, { now: 2_000, heading: false }).filter((l) => / · /.test(l))
-  assert.match(heads[0]!, /a · failed · 1s ago$/)
-  assert.match(heads[1]!, /b · killed · 1s ago$/)
-  assert.match(heads[2]!, /c · exit 3 · 1s ago$/)
-})
-
-test('parallel pending subagents run, and a chain grows one task per step', () => {
-  const tasks: Tasks = new Map()
-  startCall(tasks, 'p1', 'subagent', {}, 0)
-  updateCall(tasks, 'p1', result([{ agent: 'a', task: 'x', status: 'pending' }, { agent: 'b', task: 'y', status: 'running', tools: ['read'] }]), max, 0)
-  assert.deepEqual([...tasks.values()].map((t) => [t.key, t.status, t.lines]), [['p1#0', 'running', []], ['p1#1', 'running', ['read a']]])
-  startCall(tasks, 'k1', 'subagent', {}, 0)
-  updateCall(tasks, 'k1', result([{ agent: 'a', task: 'one', status: 'completed', exitCode: 0 }]), max, 1_000)
-  assert.equal(updateCall(tasks, 'k1', result([{ agent: 'a', task: 'one', status: 'completed', exitCode: 0 }, { agent: 'b', task: 'two', status: 'running', tools: ['grep'] }]), max, 2_000), true)
-  assert.deepEqual([tasks.get('k1#0')!.status, tasks.get('k1#0')!.endedAt, tasks.get('k1#1')!.status], ['done', 1_000, 'running'])
-  endCall(tasks, 'k1', false, 3_000)
-  assert.equal(tasks.get('k1#1')!.status, 'done')
-  assert.equal(tasks.get('k1#0')!.endedAt, 1_000)
-})
-
-test('the pane caps its tasks and rows with a "+N more" row', () => {
-  const many = Array.from({ length: 14 }, (_, i) => ({ kind: 'bash', title: `t${i}`, status: 'running' as const, startedAt: 0, lines: ['1', '2'] }))
-  for (const variant of ['cards', 'rail'] as const) {
-    const lines = paneLines(many, 40, variant, plain, { now: 0, maxLines: 40 })
-    assert.ok(lines.length <= 40, `${variant} ${lines.length}`)
-    assert.match(lines.at(-1)!, /^\+\d+ more$/)
-    assert.equal(paneLines(many, 40, variant, plain, { now: 0, maxLines: 1000 }).at(-1), '+4 more')
-  }
-})
-
-// pi-tui counts a tab as 3 cells and CJK and emoji as 2: every row must fit by its count.
-test('paneLines fits any text in the width, as pi-tui and as the default count it', () => {
-  const text = fc.oneof(
-    fc.string({ unit: 'binary', maxLength: 60 }),
-    fc.array(fc.constantFrom('\t', '漢', '字', '😀', '👍🏽', 'é', 'a', ' ', 'ｱ', '́'), { maxLength: 40 }).map((c) => c.join('')),
-  )
-  const task = fc.record({
-    kind: fc.oneof(fc.constant('bash'), fc.constant('security-reviewer-for-auth'), text),
-    title: text,
-    status: fc.constantFrom('running' as const, 'failed' as const, 'killed' as const, 'done' as const),
-    exit: fc.nat(255),
-    startedAt: fc.nat(10_000_000),
-    endedAt: fc.nat(10_000_000),
-    lines: fc.array(text.map(cleanLine), { maxLength: 6 }),
-  })
-  const style: PaneStyle = { fg: (_t, s) => `\x1b[31m${s}\x1b[39m`, badge: (_t, s) => `\x1b[7m${s}\x1b[0m`, bold: (s) => s }
-  fc.assert(fc.property(fc.array(task, { maxLength: 3 }), fc.oneof(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 4, max: 120 })), fc.constantFrom('cards' as const, 'rail' as const), (tasks, width, variant) => {
-    for (const line of paneLines(tasks, width, variant, style, { now: 10_000_000, width: visibleWidth })) assert.ok(visibleWidth(line) <= width, JSON.stringify(line))
-    for (const line of paneLines(tasks, width, variant, style, { now: 10_000_000 })) assert.ok(cells(line) <= width, JSON.stringify(line))
-  }))
-})
-
-test('a long agent kind is cut in its badge at width 30', () => {
-  const t = { kind: 'security-reviewer-for-auth', title: 'check login', status: 'running' as const, startedAt: 0, lines: [] }
-  const lines = paneLines([t], 30, 'cards', plain, { now: 0, heading: false })
-  assert.ok(lines.every((l) => cells(l) <= 30))
-  assert.match(lines[1]!, /SECURITY-REVIE?.*… /)
-})
-
-function fakePi(settings: unknown) {
-  const handlers: Record<string, (e: any, c: any) => Promise<void>> = {}
-  const commands: Record<string, { handler: (args: string, c: any) => Promise<void> }> = {}
-  const widget: { factory?: any } = {}
-  let renders = 0
-  const ctx = { mode: 'tui', ui: { setWidget: (_id: string, f: unknown) => { widget.factory = f } } }
-  const pi = { on: (ev: string, h: any) => { handlers[ev] = h }, registerCommand: (n: string, o: any) => { commands[n] = o }, getSettings: () => ({ rearview: settings }) }
-  rearview(pi as never)
-  const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s, inverse: (s: string) => s }
-  const draw = (width = 40): string[] | undefined => widget.factory?.({ requestRender: () => renders++ }, theme).render(width)
-  return { handlers, commands, widget, ctx, draw }
-}
-
-test('/rearview toggles the Pi pane, which shows the idle text and reads its settings', async () => {
-  const p = fakePi({ layout: 'rail', bashLines: 1 })
-  try {
-  await p.handlers.session_start!({}, p.ctx)
-  assert.equal(p.draw(), undefined)
-  await p.commands.rearview!.handler('', p.ctx)
-  assert.deepEqual(p.draw(), ['Rearview' + ' '.repeat(32), '─'.repeat(40), 'No background tasks.'])
-  await p.handlers.tool_execution_start!({ toolCallId: 't', toolName: 'bash', args: { command: 'ls' } }, p.ctx)
-  await p.handlers.tool_execution_update!({ toolCallId: 't', partialResult: { content: [{ type: 'text', text: 'a\nb' }] } }, p.ctx)
-  const lines = p.draw()!
-  assert.equal(lines[1], '─'.repeat(40))
-  assert.deepEqual(lines.slice(3), ['▎ ls' + ' '.repeat(27) + 'bash · 0s', '▎ b'])
-  await p.handlers.tool_execution_end!({ toolCallId: 't', result: { content: [] }, isError: false }, p.ctx)
-  p.widget.factory = undefined
-  let cleared = false
-  p.ctx.ui.setWidget = (_id: string, f: unknown) => { cleared = f === undefined }
-  await p.commands.rearview!.handler('', p.ctx)
-  assert.equal(cleared, true)
-  } finally {
-    await p.handlers.session_shutdown!({}, p.ctx)
-  }
-})
-
-test('Pi settings fall back to their defaults', () => {
-  assert.deepEqual(readSettings(undefined), { layout: 'cards', bashLines: 10, agentLines: 5 })
-  assert.deepEqual(readSettings({ layout: 'rail', bashLines: 500, agentLines: 'x' }), { layout: 'rail', bashLines: 100, agentLines: 5 })
-})
-
-test('the cap keeps running tasks first, then the newest, drawn in start order', () => {
-  const reads = Array.from({ length: 12 }, (_, i) => ({ kind: 'read', title: `r${i}`, status: 'done' as const, startedAt: i, endedAt: 100, lines: [] }))
-  const run = { kind: 'bash', title: 'npm test', status: 'running' as const, startedAt: 0, lines: ['x'] }
-  for (const variant of ['cards', 'rail'] as const) {
-    const lines = paneLines([run, ...reads], 40, variant, plain, { now: 100, heading: false, maxLines: 1000 })
-    const titles = lines.map((l) => /(npm test|r\d+)/.exec(l)?.[1]).filter(Boolean)
-    assert.deepEqual(titles, ['npm test', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'r10', 'r11'])
-    assert.equal(lines.at(-1), '+3 more')
-  }
-})
-
-test('a first task taller than the cap has its tail cut to the rows left', () => {
-  const big = { kind: 'bash', title: 'b', status: 'running' as const, startedAt: 0, lines: Array.from({ length: 100 }, (_, i) => `${i}`) }
-  const other = { ...big, title: 'c', startedAt: -1 }
-  for (const variant of ['cards', 'rail'] as const) {
-    const lines = paneLines([other, big], 40, variant, plain, { now: 0, bashLines: 100 })
-    assert.equal(lines.length, 40, variant)
-    assert.equal(lines.at(-1), '+1 more')
-    assert.ok(lines.some((l) => l.includes('99')))
-  }
 })

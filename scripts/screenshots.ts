@@ -1,5 +1,5 @@
-// Renders the pane designs into PNGs under the given directory, with the screenshot trick of
-// accodev/pullywog: claude/pane.ts draws terminal lines on fixed made-up tasks, this script lays them
+// Renders the stream into PNGs under the given directory, with the screenshot trick of
+// accodev/pullywog: claude/stream.ts draws terminal lines on fixed made-up tasks, this script lays them
 // into scenes, turns them into an HTML page of monospace cells, and a headless browser takes the picture.
 //
 //   node --experimental-strip-types --no-warnings scripts/screenshots.ts <out-dir>
@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { cells, paneLines, type Style, type Task, type Tone, type Variant } from '../claude/pane.ts'
+import { cells, streamLines, ticker, type Entry, type Source, type Style, type Tone, type View } from '../claude/stream.ts'
 
 type Layer = { row: number; col: number; lines: string[] }
 type Scene = { columns: number; rows: string[]; layers?: Layer[] }
@@ -108,77 +108,71 @@ function page(scene: Scene): string {
 const ESC = '\x1b'
 const dim = (s: string) => `${ESC}[90m${s}${ESC}[39m`
 const bold = (s: string) => `${ESC}[1m${s}${ESC}[22m`
-const rgb = (r: number, g: number, b: number) => `2;${r};${g};${b}`
-// The hosts' colours: yellow (slot 3) for a running shell, blue (slot 4) for an agent.
-const TONE: Record<Tone, string> = {
-  run: '5;3', agent: '5;4', fail: '5;1', done: '5;2', text: '5;7', dim: '5;8',
-}
+// The hosts' colours: terminal slots for the levels and the sources, as claude/register.tsx has them.
+const TONE: Record<Tone, string> = { dbg: '90', inf: '32', wrn: '33', err: '31', crt: '41;30', dim: '90', text: '39' }
+const SOURCE = [6, 5, 4, 14, 13, 12, 10, 11, 3, 2]
 const style: Style = {
-  fg: (t, s) => `${ESC}[38;${TONE[t]}m${s}${ESC}[39m`,
-  badge: (t, s) => `${ESC}[48;${TONE[t]}m${ESC}[38;2;20;27;30m${ESC}[1m${s}${ESC}[0m`,
+  fg: (t, s) => `${ESC}[${TONE[t]}m${s}${ESC}[0m`,
+  source: (c, s) => `${ESC}[38;5;${SOURCE[c % SOURCE.length]}m${s}${ESC}[0m`,
   bold,
 }
 
-const now = Date.now()
-const tasks: Task[] = [
-  { kind: 'bash', title: 'npm test', status: 'running', startedAt: now - 72_000, lines: [
-    ' RUN  v3.2.4 /home/dev/shop', '', ' ✓ src/cart.test.ts (12 tests) 38ms', ' ✓ src/tax.test.ts (8 tests) 21ms',
-    ' ✓ src/auth/login.test.ts (6 tests) 54ms', ' ✓ src/auth/session.test.ts (9 tests) 77ms', ' ❯ src/printer.test.ts (4 tests)',
-    '', ' Test Files  4 passed (5)', '      Tests  35 passed (39)',
-  ] },
-  { kind: 'Explore', title: 'find auth code', status: 'running', startedAt: now - 40_000, lines: [
-    'Read src/auth/login.ts', 'Read src/auth/token.ts', 'Grep "refresh" src/auth', 'Read src/auth/session.ts', 'Grep "expiresAt" src',
-  ] },
-  { kind: 'bash', title: 'npm run build', status: 'failed', exit: 1, startedAt: now - 20_000, endedAt: now - 3_000, lines: [
-    '> shop@1.4.0 build', '> tsc -p .', "src/tail.ts(42,7): error TS2322: Type 'string' is not assignable to type 'number'.",
-  ] },
-  { kind: 'bash', title: 'npm test', status: 'done', exit: 0, startedAt: now - 90_000, endedAt: now - 12_000, lines: [
-    ' Test Files  5 passed (5)', '      Tests  39 passed (39)',
-  ] },
+const t0 = new Date(2026, 11, 1, 14, 32, 7, 9).getTime()
+const sources: Source[] = [
+  { key: 'dev', tag: 'dev', title: 'npm run dev', color: 0 },
+  { key: 'test', tag: 'test', title: 'npm test', color: 1 },
+  { key: 'ex', tag: 'Explore', title: 'Explore', color: 2 },
+  { key: 'build', tag: 'build', title: 'npm run build', color: 3 },
 ]
-const pane = (variant: Variant, width: number, list = tasks, tail?: number) => paneLines(list, width, variant, style, { now, tail })
+const by = new Map(sources.map((x) => [x.key, x]))
+const e = (ms: number, key: string, text: string, kind: Entry['kind'] = 'line'): Entry => ({ at: t0 + ms, source: key, tag: by.get(key)!.tag, color: by.get(key)!.color, kind, text })
+const entries: Entry[] = [
+  e(-2004, 'dev', 'INF server listening on http://localhost:5173'),
+  e(-1950, 'test', '> vitest run'),
+  e(-1100, 'dev', 'DBG hmr update /src/cart.ts'),
+  e(-1000, 'ex', 'Read src/auth/token.ts', 'tool'),
+  e(-700, 'test', '✓ cart.test.ts (12 tests) 84ms'),
+  e(0, 'dev', 'WRN slow request GET /api/orders 1840ms'),
+  e(321, 'ex', 'Grep "refresh" src/auth', 'tool'),
+  e(893, 'test', '✗ checkout.test.ts > applies coupon'),
+  e(894, 'test', 'ERR AssertionError: expected 90 to be 81'),
+  e(1111, 'dev', 'CRT database pool exhausted (20/20)'),
+  e(1446, 'ex', 'Read src/auth/session.ts', 'tool'),
+  e(1901, 'build', 'ERR src/cart.ts(42,7): error TS2322'),
+  e(1902, 'build', '── npm run build exited 1 after 6s ──', 'end'),
+  e(2291, 'dev', 'INF GET /api/orders 200 212ms'),
+  e(2865, 'dev', 'DBG cache hit orders:page=1'),
+]
+const v: View = { sources, entries }
 
-const WIDE = 150
-const PANE = 46
-const CHAT = WIDE - PANE - 3
+const WIDE = 120
 const chat = [
-  `${bold('❯')} run the tests in the background and find where the auth code lives`,
+  `${bold('>')} start the dev server, run the tests and the build in the background, then look at the auth code`,
   '',
-  `${dim('●')} Starting the test run in the background.`,
-  '',
-  `${style.fg('done', '●')} ${bold('Bash')}(npm test)`,
-  `  ${dim('⎿')}  Running in the background`,
-  '',
-  `${style.fg('done', '●')} ${bold('Task')}(find auth code)`,
-  `  ${dim('⎿')}  Explore agent started`,
-  '',
-  `${dim('●')} The tests run in the background. An Explore agent`,
-  '  searches src/ for the login and session code.',
+  `${style.fg('inf', '●')} ${bold('Bash')}(npm run dev)`,
+  `  ${dim('⎿')}  Running in the background (↓ to manage)`,
+  `${style.fg('inf', '●')} ${bold('Bash')}(npm test)`,
+  `  ${dim('⎿')}  Running in the background (↓ to manage)`,
+  `${style.fg('inf', '●')} ${bold('Bash')}(npm run build)`,
+  `  ${dim('⎿')}  Running in the background (↓ to manage)`,
+  `${style.fg('inf', '●')} ${bold('Explore')}(find auth code)`,
+  `  ${dim('⎿')}  Read src/auth/session.ts … +8 tool uses`,
   '',
 ]
-const promptBox = (w: number) => [dim(`╭${'─'.repeat(w - 2)}╮`), `${dim('│')} ${bold('❯')} ${' '.repeat(w - 5)}${dim('│')}`, dim(`╰${'─'.repeat(w - 2)}╯`), dim('  ? for shortcuts')]
+const promptBox = (w: number) => [dim('─'.repeat(w)), `${bold('>')} `, dim('─'.repeat(w)), dim('  ⏵⏵ auto mode on (shift+tab to cycle)     ? for shortcuts')]
 const pad = (s: string, w: number) => s + ' '.repeat(Math.max(0, w - cells(s)))
+// The engine draws [-] five cells right of the band's body.
+const bandRows = (lines: string[], w: number) => lines.map((l, i) => (i === 0 ? `${pad(l, w - 5)}  ${dim('[-]')}` : l))
 
-function wide(variant: Variant): Scene {
-  const right = pane(variant, PANE, tasks.slice(0, 3))
-  const left = [...chat, ...promptBox(CHAT)]
-  const height = Math.max(left.length, right.length) + 1
-  const rows = Array.from({ length: height }, (_, i) => `${pad(left[i] ?? '', CHAT)} ${dim('│')} ${right[i] ?? ''}`)
-  return { columns: WIDE, rows }
-}
-
-const NARROW = 90
-const narrow = (variant: Variant): Scene => ({
-  columns: NARROW,
-  rows: [...chat.slice(0, 9), '', ...pane(variant, NARROW, tasks.slice(0, 3), 2), '', ...promptBox(NARROW)],
-})
-const ended = (variant: Variant): Scene => ({ columns: PANE, rows: pane(variant, PANE, [tasks[0]!, tasks[2]!, tasks[3]!]) })
-
-const scenes: Record<string, Scene> = {}
-for (const v of ['cards', 'rail'] as const) {
-  scenes[`${v}-wide.png`] = wide(v)
-  scenes[`${v}-ended.png`] = ended(v)
-  scenes[`${v}-narrow.png`] = narrow(v)
+const scenes: Record<string, Scene> = {
+  'stream-following.png': { columns: WIDE, rows: [...chat, ...bandRows(streamLines(v, WIDE - 5, style), WIDE), ...promptBox(WIDE)] },
+  'stream-collapsed.png': {
+    columns: WIDE,
+    rows: [...chat, `${pad(bold('rearview') + dim(' collapsed'), WIDE - 5)}  ${dim('[+]')}`, ...promptBox(WIDE), dim(ticker(v))],
+  },
+  'stream-empty.png': { columns: 80, rows: [...bandRows(streamLines({ sources: [], entries: [] }, 75, style), 80), ...promptBox(80)] },
+  'stream-busy.png': { columns: 80, rows: [...bandRows(streamLines({ sources, entries: entries.slice(0, 7) }, 75, style, { rows: 5 }), 80), ...promptBox(80)] },
+  'stream-done.png': { columns: 80, rows: [...bandRows(streamLines(v, 75, style, { rows: 5 }), 80), ...promptBox(80)] },
 }
 
 function browser(): string {

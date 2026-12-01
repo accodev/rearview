@@ -1,19 +1,20 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-const PANE = {
+const BAND = {
   plugin: 'rearview',
-  component: 'Pane',
-  requestId: 'rearview',
-  props: {
-    title: 'Rearview',
-    isFocused: false,
-    bodyColumns: 60,
-    placement: 'dock',
-    scroll: { offset: 0, bodyRows: 30 },
-    view: {},
+  component: 'AbovePrompt',
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 70, scroll: { offset: 0, bodyRows: 20 }, view: {} } as {
+    hasSurvey: boolean
+    isCollapsed: boolean
+    isWorking: boolean
+    maxRows: number
+    bodyColumns: number
+    scroll: { offset: number; bodyRows: number }
+    view: Record<string, never>
   },
 } as const
+const band = (props: Partial<(typeof BAND)['props']> = {}) => ({ ...BAND, props: { ...BAND.props, ...props } })
 
 const PATH = '/tmp/claude-1001/-home-me/0f1e/tasks/b1.output'
 const START = `Command running in background with ID: b1. Output is being written to: ${PATH}`
@@ -23,13 +24,12 @@ type Row = { role: 'user' | 'assistant'; text: string; toolUses: unknown[]; tool
 
 function engine(on: On) {
   const rows: Row[] = []
-  const state = { file: '', agents: [] as unknown[], agentRows: {} as Record<string, Row[]>, opened: 0, agentLast: 0 }
+  const state = { file: '', agents: [] as unknown[], agentRows: {} as Record<string, Row[]>, status: [] as (string | undefined)[] }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'rearview' } }))
-  on('ui.open', () => (state.opened++, { value: { isPlaced: true } }))
+  on('ui.status', (_, e) => (state.status.push(e.text), { value: undefined }) as never)
   on('session.info', () => ({ value: { isWorkspaceRemote: false } }) as never)
   on('session.messages', (_, e) => {
-    if (e.agentId) state.agentLast = e.last ?? 0
     if (e.agentId) return { value: state.agentRows[e.agentId] ?? { deny: 'none' } } as never
     if (e.after) {
       const i = rows.findIndex((r) => r.uuid === e.after)
@@ -40,145 +40,212 @@ function engine(on: On) {
   on('agent.list', () => ({ value: state.agents }) as never)
   on('fs.stat', (_, e) => (e.path === PATH ? { value: { kind: 'file', size: state.file.length, mtimeMs: 0, isLink: false } } : { deny: 'ENOENT' }) as never)
   on('fs.read', (_, e) => (e.path === PATH ? { value: state.file.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? state.file.length)) } : { deny: 'ENOENT' }) as never)
+  const toggle = () => ({ command: 'rearview', args: '' }) as never
   const add = (row: Omit<Row, 'uuid' | 'toolUses'> & { toolUses?: unknown[] }) => rows.push({ toolUses: [], ...row, uuid: `u${rows.length}` })
-  return { state, add }
+  return { state, add, toggle }
 }
 
-test('a background shell shows its tail in cards, then lingers dim with its status', async ($, on) => {
-  const clock = mock.clock(on)
-  const { state, add } = engine(on)
-  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 't1', text: START, isError: false }] })
-  state.file = 'one\ntwo\n\x1b[31mthree\x1b[0m\n 10%\r 90%'
 
+// The rows of the band: each row's runs are Texts of their own, so keep the outer Texts alone.
+async function rows(ui: { findAll: (q: { type: 'Text' }) => Promise<{ text?: string }[]> }): Promise<string[]> {
+  const all = (await ui.findAll({ type: 'Text' })).map((t) => t.text ?? '')
+  const out: string[] = []
+  for (const t of all) {
+    // A row comes before its runs: a run is a prefix of the row above it.
+    if (out.length && out.at(-1)!.startsWith(t)) continue
+    if (/^rearview|^\d\d:\d\d:\d\d\.\d{3} |^No background tasks\.$/.test(t)) out.push(t)
+  }
+  return out
+}
+
+test('the stream is off until /rearview, then shows No background tasks.', async ($, on) => {
+  const clock = mock.clock(on)
+  const { toggle } = engine(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
-  // Manual open only: a task starting does not open the pane.
-  expect(state.opened).toBe(0)
+  let ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /rearview/ })).toBeUndefined()
+  await ui.unmount()
 
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^╭─+╮$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^│  BASH  b1 +\d+s │$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^│ three +│$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^│ +90% +│$/ })).toBeDefined()
+  expect(JSON.stringify(await $.command.run(toggle()))).toContain('Rearview on.')
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const each = await $.ui.mount({ ...band(), surface })
+    expect(await rows(each)).toEqual(['rearview', 'No background tasks.'])
+    await each.unmount()
+  }
+  expect(JSON.stringify(await $.command.run(toggle()))).toContain('Rearview off.')
+  ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /rearview/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a background shell streams its lines with time, tag and level, then its end row', async ($, on) => {
+  const clock = mock.clock(on)
+  const { state, add, toggle } = engine(on)
+  add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 't1', tool: 'Bash', input: { command: 'npm run dev', run_in_background: true } }] })
+  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 't1', text: START, isError: false }] })
+  state.file = 'INF listening\n\x1b[33mWRN\x1b[0m slow\n 10%\r 90%'
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  let got = await rows(ui)
+  expect(got[0]).toMatch(/^rearview ● npm run dev$/)
+  expect(got.slice(1).map((r) => r.slice(13))).toEqual(['dev INF listening', 'dev WRN slow'])
+  // Only the level word takes the level's colour.
+  expect(await ui.find({ type: 'Text', text: 'WRN', color: 'ansi256(3)' } as never)).toBeDefined()
 
   state.file += '\nfour\n'
   await clock.advance(1500)
-  expect(await ui.find({ type: 'Text', text: /^│ four +│$/ })).toBeDefined()
-
   add({ role: 'user', text: NOTE })
   await clock.advance(1500)
-  expect(await ui.find({ type: 'Text', text: /^│  BASH  b1 +exit 1 · \d+s ago │$/ })).toBeDefined()
+  got = await rows(ui)
+  expect(got.slice(-3).map((r) => r.slice(13))).toEqual(['dev  90%', 'dev four', 'dev ── npm run dev exited 1 after 3s ──'])
+  for (const r of got) expect(r.length).toBeLessThanOrEqual(70)
 
   await clock.advance(31_000)
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('No background tasks.')
+  expect(await rows(ui)).toEqual(['rearview', 'No background tasks.'])
+  await ui.unmount()
+})
+
+test('a subagent streams its tool calls only, with an arrow', async ($, on) => {
+  const clock = mock.clock(on)
+  const { state, toggle } = engine(on)
+  state.agents = [{ id: 'a1', description: 'Find the parser', type: 'Explore', status: 'running', taskStatus: 'running', label: '', startTime: clock.now() - 65_000, kind: 'local_agent' }]
+  state.agentRows.a1 = [
+    { role: 'assistant', text: 'Looking around.', toolUses: [{ tool_use_id: 'x', tool: 'Read', input: { file_path: 'src/a.ts' } }], uuid: 'v1' },
+    { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'y', tool: 'Grep', input: { pattern: 'refresh' } }], uuid: 'v2' },
+  ]
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
+  await clock.settle()
+  await clock.advance(1500)
+  const ui = await $.ui.mount({ ...band(), surface: 'desktop' })
+  const got = await rows(ui)
+  expect(got.slice(1).map((r) => r.slice(13))).toEqual(['Explore → Read src/a.ts', 'Explore → Grep refresh'])
+  expect(await ui.find({ type: 'Text', text: /Looking around/ })).toBeUndefined()
+
+  state.agents = [{ ...(state.agents[0] as object), status: 'completed', taskStatus: 'completed' }]
+  await clock.advance(1500)
+  expect((await rows(ui)).at(-1)?.slice(13)).toBe('Explore ── Find the parser done after 1m 8s ──')
+  await ui.unmount()
+})
+
+test('the rows setting caps the log rows; collapsed, the newest line goes to the status line', { options: { rows: 2 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const { state, add, toggle } = engine(on)
+  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 't1', text: START, isError: false }] })
+  state.file = 'a\nb\nERROR c\nd\n'
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
+  await clock.settle()
+  let ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect((await rows(ui)).slice(1).map((r) => r.slice(13))).toEqual(['b1 ERROR c', 'b1 d'])
+  await ui.unmount()
+  ui = await $.ui.mount({ ...band({ maxRows: 2 }), surface: 'terminal' })
+  expect(await rows(ui)).toHaveLength(2)
+  await ui.unmount()
+
+  ui = await $.ui.mount({ ...band({ isCollapsed: true }), surface: 'terminal' })
+  expect(state.status.at(-1)).toMatch(/^rearview \d\d:\d\d:\d\d\.\d{3} b1 d · 1 ERR$/)
+  await ui.unmount()
+  // The same text again does not reach the status line.
+  const calls = state.status.length
+  ui = await $.ui.mount({ ...band({ isCollapsed: true }), surface: 'terminal' })
+  expect(state.status).toHaveLength(calls)
+  await ui.unmount()
+  ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect(state.status.at(-1)).toBeUndefined()
+  await ui.unmount()
+  // A survey above the prompt takes the band, with the stream on.
+  ui = await $.ui.mount({ ...band({ hasSurvey: true }), surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /rearview/ })).toBeUndefined()
   await ui.unmount()
 })
 
 test('a shell that ended before the first read stays out', async ($, on) => {
   const clock = mock.clock(on)
-  const { state, add } = engine(on)
+  const { add, toggle } = engine(on)
   add({ role: 'user', text: '', toolResults: [{ tool_use_id: 't1', text: START, isError: false }] })
   add({ role: 'user', text: NOTE })
-
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
   await clock.settle()
-  expect(state.opened).toBe(0)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('No background tasks.')
+  const ui = await $.ui.mount({ ...band(), surface: 'desktop' })
+  expect(await rows(ui)).toEqual(['rearview', 'No background tasks.'])
   await ui.unmount()
 })
 
-test('a subagent shows its last tool calls, no prose', { options: { agentLines: 3 } }, async ($, on) => {
+test('every row fits a narrow band', async ($, on) => {
   const clock = mock.clock(on)
-  const { state } = engine(on)
-  state.agents = [{ id: 'a1', description: 'Find the parser', type: 'Explore', status: 'running', taskStatus: 'running', label: '', startTime: clock.now() - 65_000, kind: 'local_agent' }]
-  state.agentRows.a1 = [
-    { role: 'assistant', text: 'Looking around.', toolUses: [{ tool_use_id: 'x', tool: 'Read', input: { file_path: 'src/a.ts' } }], uuid: 'v1' },
-    { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'y', tool: 'Bash', input: { command: 'npm test' } }], uuid: 'v2' },
-  ]
-
+  const { state, add, toggle } = engine(on)
+  add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 't1', tool: 'Bash', input: { command: 'npm run build -- --verbose' } }] })
+  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 't1', text: START, isError: false }] })
+  state.file = 'src/cart.ts(42,7): error TS2322: Type string is not assignable to type number\n'
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
   await clock.settle()
-  for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: /^│  EXPLORE  Find the parser +1m 5s │$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^│ Read src\/a\.ts +│$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^│ Bash npm test +│$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Looking around/ })).toBeUndefined()
+  for (const cols of [1, 8, 20, 30]) {
+    const ui = await $.ui.mount({ ...band({ bodyColumns: cols }), surface: 'terminal' })
+    for (const t of await ui.findAll({ type: 'Text' })) expect([...(t.text ?? '')].length).toBeLessThanOrEqual(cols)
     await ui.unmount()
   }
-
-  state.agents = [{ ...(state.agents[0] as object), status: 'completed', taskStatus: 'completed' }]
-  await clock.advance(1500)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^│  EXPLORE  Find the parser +done · 0s ago │$/ })).toBeDefined()
-  await ui.unmount()
 })
 
-test('/rearview opens the pane', async ($, on) => {
+test("the band list moves rearview's row last and keeps the others in order", async ($, on) => {
   mock.clock(on)
-  const { state } = engine(on)
-  const ran = await $.command.run({ command: 'rearview', args: '' } as never)
-  expect(state.opened).toBe(1)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('No background tasks.')
-  await ui.unmount()
-  expect(JSON.stringify(ran)).toContain('Rearview opened.')
-})
-
-test('the rail layout stacks each header over its tail', { options: { layout: 'rail' } }, async ($, on) => {
-  const clock = mock.clock(on)
-  const { state, add } = engine(on)
-  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 't1', text: START, isError: false }] })
-  state.file = 'one\ntwo\n'
-  state.agents = [{ id: 'a1', description: 'Find the parser', type: 'Explore', status: 'running', taskStatus: 'running', label: '', startTime: clock.now(), kind: 'local_agent' }]
-  state.agentRows.a1 = [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'x', tool: 'Grep', input: { pattern: 'refresh' } }], uuid: 'v1' }]
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await clock.settle()
+  engine(on)
+  const row = (plugin: string) => ({ plugin, tree: { type: 'Text', props: {}, children: [plugin] } })
+  const props = { ...BAND.props, rows: [row('pullywog'), row('rearview'), row('hairline')] }
   for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    // The rows alone: each row's runs are Texts of their own, and none of them starts with the bar and a space.
-    const texts = (await ui.findAll({ type: 'Text' })).map((t) => t.text ?? '').filter((t) => /^(▎ |$)/.test(t))
-    const at = (re: RegExp) => texts.findIndex((t) => re.test(t))
-    expect(at(/^▎ b1 +bash · \d+s$/)).toBeGreaterThan(-1)
-    expect(at(/^▎ one$/)).toBe(at(/^▎ b1 /) + 1)
-    expect(at(/^▎ two$/)).toBe(at(/^▎ b1 /) + 2)
-    expect(at(/^▎ Find the parser +Explore · \d+s$/)).toBeGreaterThan(at(/^▎ two$/))
-    expect(at(/^▎ Grep refresh$/)).toBe(at(/^▎ Find the parser/) + 1)
+    const ui = await $.ui.mount({ plugin: 'rearview', component: 'AbovePromptList', props, surface } as never)
+    const texts = (await ui.findAll({ type: 'Text' })).map((t) => t.text)
+    expect(texts).toEqual(['pullywog', 'hairline', 'rearview'])
     await ui.unmount()
   }
-
-  add({ role: 'user', text: NOTE })
-  await clock.advance(1500)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^▎ b1 +bash · exit 1 · \d+s ago$/ })).toBeDefined()
-  await ui.unmount()
 })
 
-test('the pane caps its tasks with a +N more row, and reads enough subagent rows', { options: { agentLines: 10 } }, async ($, on) => {
+test('after a hot reload a subagent logs no tool call twice', async ($, on) => {
   const clock = mock.clock(on)
   const { state } = engine(on)
-  state.agents = Array.from({ length: 12 }, (_, i) => ({ id: `a${i}`, description: `job ${i}`, type: 'Explore', status: 'running', taskStatus: 'running', label: '', startTime: clock.now(), kind: 'local_agent' }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await clock.settle()
-  expect(state.agentLast).toBe(30)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: '+2 more' })).toBeDefined()
-  await ui.unmount()
-})
-
-test('the scrolling pane has no row cap', { options: { agentLines: 10 } }, async ($, on) => {
-  const clock = mock.clock(on)
-  const { state } = engine(on)
-  state.agents = Array.from({ length: 6 }, (_, i) => ({ id: `a${i}`, description: `job ${i}`, type: 'Explore', status: 'running', taskStatus: 'running', label: '', startTime: clock.now(), kind: 'local_agent' }))
-  for (let i = 0; i < 6; i++) {
-    state.agentRows[`a${i}`] = Array.from({ length: 10 }, (_, j) => ({ role: 'assistant' as const, text: '', toolUses: [{ tool_use_id: `${j}`, tool: 'Read', input: { file_path: `f${j}` } }], uuid: `v${i}-${j}` }))
+  // What the code before the reload stored: the subagent's task, its tool call x already in the log.
+  const stored: Record<string, unknown> = {
+    tasks: { shape: 'tasks-4', value: [{ key: 'agent:a1', kind: 'Explore', tag: 'Explore', label: 'Find', color: 0, startedAt: clock.now(), status: 'running', tools: ['x'], partial: '' }] },
+    log: { shape: 'log-1', value: [{ at: clock.now(), source: 'agent:a1', tag: 'Explore', color: 0, kind: 'tool', text: 'Read src/a.ts' }] },
+    isOn: { shape: 'on-1', value: true },
   }
+  // Copies the engine's stored `{ shape, value }` wrapper of a Shaped atom; the test breaks if that wrapper changes.
+  let version = 1
+  on('state.get', (_, e) => ({ value: { value: stored[(e as { key: string }).key], version } }) as never)
+  on('state.set', (_, e) => {
+    const s = e as { key: string; value: unknown }
+    stored[s.key] = s.value
+    return { value: { isSet: true, version: ++version } } as never
+  })
+  state.agents = [{ id: 'a1', description: 'Find', type: 'Explore', status: 'running', taskStatus: 'running', label: '', startTime: clock.now(), kind: 'local_agent' }]
+  state.agentRows.a1 = [
+    { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'x', tool: 'Read', input: { file_path: 'src/a.ts' } }], uuid: 'v1' },
+    { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'y', tool: 'Grep', input: { pattern: 'auth' } }], uuid: 'v2' },
+  ]
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^│  EXPLORE  job 5 / })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /more$/ })).toBeUndefined()
+  await clock.advance(1500)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect((await rows(ui)).slice(1).map((r) => r.slice(13))).toEqual(['Explore → Read src/a.ts', 'Explore → Grep auth'])
+  await ui.unmount()
+})
+
+test('an output file that is gone gives one warning row', async ($, on) => {
+  const clock = mock.clock(on)
+  const { add, toggle } = engine(on)
+  add({ role: 'user', text: '', toolResults: [{ tool_use_id: 't1', text: START.replace(PATH, '/tmp/gone/b1.output'), isError: false }] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
+  await clock.settle()
+  await clock.advance(4500)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect((await rows(ui)).slice(1).map((r) => r.slice(13))).toEqual(['b1 ⚠ b1 output file is gone, tail stopped'])
   await ui.unmount()
 })

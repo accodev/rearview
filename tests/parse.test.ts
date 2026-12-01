@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { appendTail, cleanLine, emptyTail, parseNotification, parseStart, readPlan, tailRows, toolLine, FIRST_READ, READ_MAX } from '../claude/parse.ts'
+import { cleanLine, parseNotification, parseStart, readPlan, toolLine, FIRST_READ, READ_MAX } from '../claude/parse.ts'
+import { endText, levelOf, sourceTag } from '../claude/stream.ts'
 
 const START = 'Command running in background with ID: btlb50s1a. Output is being written to: /tmp/claude-1001/-home-me-code/0f1e/tasks/btlb50s1a.output'
 
@@ -26,20 +27,48 @@ test('a notification ends a shell with its status', () => {
   expect(parseNotification('<task-notification><status>completed</status></task-notification>')).toEqual([])
 })
 
-test('the tail keeps the last lines and the line still being written', () => {
-  let tail = appendTail(emptyTail(), 'a\nb\nc', 2)
-  expect(tail).toEqual({ lines: ['a', 'b'], partial: 'c' })
-  tail = appendTail(tail, 'd\n', 2)
-  expect(tail).toEqual({ lines: ['b', 'cd'], partial: '' })
-  expect(tailRows(appendTail(tail, 'e', 2), 2)).toEqual(['cd', 'e'])
+test('bare level words count only in capitals, marked ones in any case', () => {
+  expect(levelOf('more info here')).toBeUndefined()
+  expect(levelOf('No error found')).toBeUndefined()
+  expect(levelOf('a warning about x')).toBeUndefined()
+  expect(levelOf('Error: boom')?.level).toBe('err')
+  expect(levelOf('x [Info] y')?.level).toBe('inf')
+  expect(levelOf('12:00 INFO up')?.level).toBe('inf')
+})
+
+test('a chain is named by its last command', () => {
+  expect(sourceTag('cd web && npm run build')).toBe('build')
+  expect(sourceTag('cd web; pytest -x')).toBe('pytest')
+  expect(sourceTag('npm run build || exit 1')).toBe('build')
+  expect(sourceTag('cd a; make || true')).toBe('make')
+  expect(sourceTag('bash -c "a; b"')).toBe('bash')
+})
+
+test('levels, source tags and end rows', () => {
+  expect(levelOf('12:00 WRN slow request')?.level).toBe('wrn')
+  expect(levelOf('[warn] disk')?.level).toBe('wrn')
+  expect(levelOf('ts=1 level=error msg=x')).toEqual({ level: 'err', index: 11, length: 5 })
+  expect(levelOf('FATAL: pool')?.level).toBe('crt')
+  expect(levelOf('debug mode')).toBeUndefined()
+  expect(levelOf('DEBUG mode')?.level).toBe('dbg')
+  expect(levelOf('AssertionError: expected 90')).toBeUndefined()
+  expect(levelOf('✓ cart.test.ts')).toBeUndefined()
+  expect(sourceTag('npm run dev')).toBe('dev')
+  expect(sourceTag('npm test')).toBe('test')
+  expect(sourceTag('pnpm run --silent build')).toBe('build')
+  expect(sourceTag('NODE_ENV=test ./scripts/check.sh --all')).toBe('check.sh')
+  expect(sourceTag('pytest -x')).toBe('pytest')
+  expect(endText('npm run build', 'failed', 1, 6_400)).toBe('── npm run build exited 1 after 6s ──')
+  expect(endText('npm test', 'done', 0, 7_000)).toBe('── npm test done after 7s ──')
+  expect(endText('b1', 'killed', undefined, 1_000)).toBe('── b1 killed after 1s ──')
 })
 
 test('ANSI escapes and progress overwrites leave the text drawn last', () => {
   expect(cleanLine('\x1b[32mok\x1b[0m')).toBe('ok')
   expect(cleanLine(' 10%\r 50%\r100%')).toBe('100%')
   expect(cleanLine('done\r')).toBe('done')
-  // A \r\n split across two reads.
-  expect(appendTail(appendTail(emptyTail(), 'x\r', 5), '\ny\n', 5).lines).toEqual(['x', 'y'])
+  // A \r\n split across two reads leaves the \r at the end of the line.
+  expect(cleanLine('x\r')).toBe('x')
 })
 
 test('reads only what the file added, from 0 after a truncation', () => {

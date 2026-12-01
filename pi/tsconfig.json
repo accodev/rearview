@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["*.ts", "../claude/parse.ts", "../claude/pane.ts"]
+  "include": ["*.ts", "../claude/parse.ts", "../claude/stream.ts"]
 }

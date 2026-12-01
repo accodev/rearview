@@ -1,0 +1,257 @@
+// The stream: one merged log of every task, in the order rearview read the lines, drawn as terminal
+// lines with SGR codes. No Pi, Node or DOM imports: the Claude Code mod, the Pi extension and
+// scripts/screenshots.ts all call it. Every glyph used here takes one terminal cell.
+
+import { cleanLine } from './parse.ts'
+
+// A source is one task: a background shell, a subagent or (Pi) a tool call. color indexes SOURCE_COLORS.
+export type Source = { key: string; tag: string; title: string; color: number }
+// line: a line of output; tool: a subagent's tool call; end: the row that closes a task.
+// tag and color are the source's, kept so a row keeps them after its source leaves the legend.
+export type Entry = { at: number; source: string; tag: string; color: number; kind: 'line' | 'tool' | 'end'; text: string }
+export type From = { key: string; tag: string; color: number }
+export type View = { sources: Source[]; entries: Entry[] }
+export type Level = 'dbg' | 'inf' | 'wrn' | 'err' | 'crt'
+export type Tone = Level | 'dim' | 'text'
+export type Style = {
+  fg: (tone: Tone, s: string) => string
+  source: (color: number, s: string) => string
+  bold: (s: string) => string
+}
+export type StreamOptions = { rows?: number; width?: (s: string) => number }
+
+// Each host maps these slots to its own colours: terminal slots 0-15 in Claude Code, theme keys in Pi.
+export const SOURCE_COLORS = 10
+// Entries kept across all tasks; the oldest go first.
+export const BUFFER = 200
+export const ROWS = 10
+const TAG_MAX = 12
+
+const SGR = /\x1b\[[0-9;]*m/g
+const ZERO = /^[\p{Mn}\p{Me}\p{Cc}\u{200b}-\u{200f}\u{fe00}-\u{fe0f}]$/u
+const PICTO = /^\p{Extended_Pictographic}$/u
+
+// East Asian wide and fullwidth letters and emoji take two cells, marks and joiners none, as wcwidth has it.
+function charCells(ch: string): number {
+  if (ZERO.test(ch)) return 0
+  const c = ch.codePointAt(0)!
+  if (
+    (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf && c !== 0x303f) || (c >= 0xac00 && c <= 0xd7a3) ||
+    (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) ||
+    (c >= 0x1f000 && PICTO.test(ch)) || (c >= 0x20000 && c <= 0x3fffd)
+  ) return 2
+  return 1
+}
+
+export const cells = (s: string): number => [...s.replace(SGR, '')].reduce((n, ch) => n + charCells(ch), 0)
+
+type Measure = (s: string) => number
+
+// Tabs become one space: each host counts a tab its own way.
+export function cut(text: string, width: number, w: Measure = cells): string {
+  text = text.replace(/\t/g, ' ')
+  if (width <= 0) return ''
+  if (w(text) <= width) return text
+  let out = ''
+  for (const ch of text) {
+    if (w(out + ch + '…') > width) break
+    out += ch
+  }
+  return w(out + '…') <= width ? `${out}…` : out
+}
+
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`
+  return `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`
+}
+
+// HH:MM:SS.mmm in local time: when rearview first read the line, since output files carry no times.
+export function clock(ms: number): string {
+  const d = new Date(ms)
+  const p = (n: number, k = 2) => String(n).padStart(k, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`
+}
+
+function lastCommand(command: string): string {
+  const parts: string[] = []
+  let quote = ''
+  let at = 0
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!
+    if (quote) {
+      if (c === quote) quote = ''
+    } else if (c === '"' || c === "'") quote = c
+    else if (command.startsWith('||', i)) {
+      parts.push(command.slice(at, i))
+      at = command.length
+      break
+    } else if (c === ';' || command.startsWith('&&', i)) {
+      parts.push(command.slice(at, i))
+      at = i + (c === ';' ? 1 : 2)
+      i = at - 1
+    }
+  }
+  parts.push(command.slice(at))
+  return parts.map((p) => p.trim()).filter(Boolean).at(-1) ?? command
+}
+
+const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx', 'bunx', 'pnpx', 'deno', 'make', 'just', 'cargo', 'go', 'dotnet', 'mvn', 'gradle'])
+const SKIP = new Set(['run', 'exec', 'x', 'task', '--', '-s', '--silent'])
+
+// The short name of a command: `dev` for `npm run dev`, `test` for `npm test`, `pytest` for `pytest -x`.
+// Of a chain (`cd web && npm run build`) the last command names it; what follows `||` is a fallback
+// (`|| exit 1`, `|| true`) and names nothing. Separators inside quotes belong to an argument.
+export function sourceTag(command: string): string {
+  command = lastCommand(command)
+  const words = command.trim().split(/\s+/).filter((x) => !/^\w+=/.test(x))
+  let i = 0
+  const base = (s: string) => s.split(/[\\/]/).pop() ?? s
+  if (words.length > 1 && RUNNERS.has(base(words[0]!))) {
+    i = 1
+    while (i < words.length - 1 && (SKIP.has(words[i]!) || words[i]!.startsWith('-'))) i++
+  }
+  const tag = base(words[i] ?? '').replace(/^[^\w]+/, '')
+  return [...(tag || command.trim() || '?')].slice(0, TAG_MAX).join('')
+}
+
+const NAMES = 'DBG|DEBUG|INF|INFO|WRN|WARN|WARNING|ERR|ERROR|CRT|CRIT|CRITICAL|FATAL'
+// A bare level word counts only in capitals (`WRN`, `ERROR`): "more info here" has none. Any case
+// counts when marked: `[warn]`, `level=error`, `error:` at the line's start. Never inside a word.
+const BARE = new RegExp(`(?<![A-Za-z0-9_])(${NAMES})(?![A-Za-z0-9_])`)
+const MARKED = [
+  new RegExp(`(?<=\\[)(${NAMES})(?=\\])`, 'i'),
+  new RegExp(`(?<=\\blevel=["']?)(${NAMES})(?![A-Za-z0-9_])`, 'i'),
+  new RegExp(`^\\s*(${NAMES})(?=:)`, 'i'),
+]
+const LEVELS: Record<string, Level> = {
+  dbg: 'dbg', debug: 'dbg', inf: 'inf', info: 'inf', wrn: 'wrn', warn: 'wrn', warning: 'wrn',
+  err: 'err', error: 'err', crt: 'crt', crit: 'crt', critical: 'crt', fatal: 'crt',
+}
+
+export function levelOf(line: string): { level: Level; index: number; length: number } | undefined {
+  const m = [BARE, ...MARKED].map((re) => re.exec(line)).filter((x) => x !== null).sort((a, b) => a!.index - b!.index)[0]
+  return m ? { level: LEVELS[m[1]!.toLowerCase()]!, index: m.index, length: m[1]!.length } : undefined
+}
+
+// Appends and keeps the newest BUFFER entries.
+export function push(entries: readonly Entry[], add: readonly Entry[]): Entry[] {
+  return add.length === 0 ? [...entries] : [...entries, ...add].slice(-BUFFER)
+}
+
+export const entry = (from: From, kind: Entry['kind'], text: string, at: number): Entry => ({ at, source: from.key, tag: from.tag, color: from.color, kind, text })
+export const lineEntries = (from: From, lines: readonly string[], at: number): Entry[] => lines.map((l) => entry(from, 'line', cleanLine(l), at))
+
+// `── npm run build exited 1 after 6s ──`, `── npm test done after 7s ──`.
+export function endText(title: string, status: string, exit: number | undefined, ms: number): string {
+  return `── ${title} ${exit ? `exited ${exit}` : status} after ${duration(ms)} ──`
+}
+
+// The first colour slot no current source holds.
+export function nextColor(sources: readonly { color: number }[]): number {
+  const used = new Set(sources.map((s) => s.color))
+  for (let c = 0; c < SOURCE_COLORS; c++) if (!used.has(c)) return c
+  return sources.length % SOURCE_COLORS
+}
+
+function message(e: Entry, style: Style, width: number, w: Measure): string {
+  if (e.kind === 'end') return style.fg('dim', cut(e.text, width, w))
+  const text = cut(e.kind === 'tool' ? `→ ${e.text}` : e.text, width, w)
+  const lv = e.kind === 'line' ? levelOf(text) : undefined
+  if (!lv) return text
+  return `${text.slice(0, lv.index)}${style.fg(lv.level, text.slice(lv.index, lv.index + lv.length))}${text.slice(lv.index + lv.length)}`
+}
+
+function titleRow(view: View, width: number, style: Style, w: Measure): string {
+  const name = cut('rearview', width, w)
+  let left = style.bold(name)
+  let used = w(name)
+  const room = width
+  for (const s of view.sources) {
+    const item = `● ${s.title}`
+    if (used + 1 + w(item) > room) {
+      if (used + 2 <= room) {
+        left += ' ' + style.fg('dim', '…')
+        used += 2
+      }
+      break
+    }
+    left += ' ' + style.source(s.color, item)
+    used += 1 + w(item)
+  }
+  return left
+}
+
+// The title row and the newest `rows` entries; with no source, `No background tasks.`
+export function streamLines(view: View, width: number, style: Style, options: StreamOptions = {}): string[] {
+  const w = options.width ?? cells
+  const rows = Math.max(1, options.rows ?? ROWS)
+  if (width <= 0) return []
+  if (view.sources.length === 0) return [titleRow(view, width, style, w), style.fg('dim', cut('No background tasks.', width, w))]
+  const shown = view.entries.slice(-rows)
+  const tagW = Math.min(TAG_MAX, Math.max(0, ...shown.map((e) => w(e.tag))))
+  // The time goes first when the row is narrow, then the tag.
+  const time = width >= 12 + 1 + tagW + 1 + 10
+  const tagged = width >= tagW + 1 + 10
+  const out = [titleRow(view, width, style, w)]
+  for (const e of shown) {
+    let row = ''
+    let used = 0
+    if (time) {
+      row += style.fg('dim', clock(e.at)) + ' '
+      used += 13
+    }
+    if (tagged) {
+      const tag = cut(e.tag, tagW, w)
+      row += style.source(e.color, tag + ' '.repeat(Math.max(0, tagW - w(tag)))) + ' '
+      used += tagW + 1
+    }
+    out.push(row + message(e, style, width - used, w))
+  }
+  return out
+}
+
+// The collapsed band's ticker: the newest line, then the errors in the buffer.
+export function ticker(view: View): string {
+  const last = view.entries.at(-1)
+  if (!last) return view.sources.length ? 'rearview' : 'rearview: No background tasks.'
+  const count = (l: Level) => view.entries.filter((e) => e.kind === 'line' && levelOf(e.text)?.level === l).length
+  const errs = [count('err') && `${count('err')} ERR`, count('crt') && `${count('crt')} CRT`].filter(Boolean).join(' ')
+  const text = last.kind === 'tool' ? `→ ${last.text}` : last.text
+  return `rearview ${clock(last.at)} ${last.tag} ${text}${errs ? ` · ${errs}` : ''}`
+}
+
+// A Style that marks each tone and source with its own SGR code, and the parser that turns a marked
+// line back into runs, for a host that draws styled text runs (Claude Code's Text).
+const TONE_SGR: Record<Tone, number> = { dbg: 90, inf: 32, wrn: 33, err: 31, crt: 41, dim: 2, text: 37 }
+const SGR_TONE = new Map(Object.entries(TONE_SGR).map(([k, v]) => [v, k as Tone]))
+export const markStyle: Style = {
+  fg: (tone, s) => `\x1b[${TONE_SGR[tone]}m${s}\x1b[0m`,
+  source: (color, s) => `\x1b[38;5;${color % SOURCE_COLORS}m${s}\x1b[0m`,
+  bold: (s) => `\x1b[1m${s}\x1b[0m`,
+}
+
+export type Run = { text: string; tone?: Tone; source?: number; bold?: boolean }
+
+export function runs(line: string): Run[] {
+  const out: Run[] = []
+  let tone: Tone | undefined
+  let source: number | undefined
+  let bold = false
+  for (const part of line.split(/(\x1b\[[0-9;]*m)/)) {
+    const sgr = /^\x1b\[([0-9;]*)m$/.exec(part)
+    if (!sgr) {
+      if (part) out.push({ text: part, ...(tone ? { tone } : {}), ...(source === undefined ? {} : { source }), ...(bold ? { bold } : {}) })
+      continue
+    }
+    const codes = (sgr[1] || '0').split(';').map(Number)
+    if (codes[0] === 38 && codes[1] === 5) source = codes[2]
+    else for (const c of codes) {
+      if (c === 0) [tone, source, bold] = [undefined, undefined, false]
+      else if (c === 1) bold = true
+      else if (SGR_TONE.has(c)) tone = SGR_TONE.get(c)
+    }
+  }
+  return out
+}

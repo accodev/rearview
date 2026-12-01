@@ -5,25 +5,31 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/accodev/rearview/badge)](https://scorecard.dev/viewer/?uri=github.com/accodev/rearview)
 [![license](https://img.shields.io/github/license/accodev/rearview)](LICENSE)
 
-rearview shows the last lines of each background shell and subagent of your session in a pane beside the chat, updated while they run. You no longer open `/tasks` or a second terminal to see what a background job prints. It works in Claude Code and in Pi.
+rearview streams the output of every background shell and subagent of your session into one log above the prompt, updated while they run. You no longer open `/tasks` or a second terminal to see what a background job prints. It works in Claude Code and in Pi.
+
+![The stream above the prompt](https://raw.githubusercontent.com/accodev/rearview/screenshots/stream-following.png)
 
 ## How it works
 
-In Claude Code the pane lists each running task:
+`/rearview` turns the stream on, and a second `/rearview` turns it off. It is off when a session starts. With nothing running it shows `No background tasks.`
 
-- A background shell (`run_in_background`, or a command moved with Ctrl+B) shows its ID, its age and the last 10 lines of its output file.
-- A subagent shows its type, its description, its age and its last 5 tool calls, such as `Read src/a.ts` or `Bash npm test`. Its own prose stays out.
+The stream is one merged log, in the order rearview read the lines. Each row has three columns:
 
-Each task is its header with its tail under it, stacked top to bottom. The `layout` setting picks one of two designs:
+- The time rearview first read the line, `14:32:07.009`. Output files carry no times of their own.
+- The source tag, one colour per source: `dev` for `npm run dev`, `test` for `npm test`, the agent type (`Explore`) for a subagent.
+- The line. A level word in it takes a colour, and only that word: `DBG` dim, `INF` green, `WRN` yellow, `ERR` red, `CRT` inverse red. rearview finds `DEBUG`, `INFO`, `WARN`, `WARNING`, `ERROR`, `CRIT`, `CRITICAL` and `FATAL` too. A bare word counts only in capitals, so `No error found` stays plain; a marked one counts in any case: `[warn]`, `level=error`, or `error:` at the start of the line.
 
-- `cards` (default): one rounded box per task, with a kind badge (`BASH`, `EXPLORE`) in its header.
-- `rail`: a coloured bar down the left of each task, yellow running, red failed, green done.
+A subagent's rows are its tool calls only, such as `→ Read src/auth/token.ts`. Its prose stays out. A task's end is one dim row: `── npm run build exited 1 after 6s ──`, with the exit code only when it is not 0, else `done`, `failed` or `killed`.
 
-A finished task stays 30 seconds, dim, with its non-zero exit code or `done`, `failed` or `killed`, then leaves. In `rail` its bar keeps the red or green. `/rearview` opens the pane; it never opens by itself. With no task it shows `No background tasks.`
+The title row says `rearview` and lists the sources in their colours. A source stays in the list 30 seconds after its task ends.
+
+In Claude Code the stream is a row of the band above the prompt. Other mods draw rows there too: rearview moves its row under theirs and keeps theirs in their order. When you collapse the band (`[-]`, ctrl+x ctrl+a), the newest line and the error count go to the status line:
+
+![The band collapsed, the newest line in the status line](https://raw.githubusercontent.com/accodev/rearview/screenshots/stream-collapsed.png)
 
 rearview reads each output file's path from the transcript text Claude Code writes, so it needs no path of its own. It hooks no tool call, so background shells and Ctrl+B keep working.
 
-Pi 1.6.0 has no background shells and no subagents of its own. There `/rearview` shows and hides the pane above the editor. It shows each running tool call with its last 10 lines. A `subagent` tool call of the Pi example extension (`examples/extensions/subagent`) shows as one task per subagent, with its tool calls as the tail.
+Pi 1.6.0 has no background shells and no subagents of its own. There the stream sits above the editor and logs each tool call's output. A `subagent` tool call of the Pi example extension (`examples/extensions/subagent`) logs as one source per subagent, with its tool calls as rows. Pi has no band to collapse, so it has no status-line ticker.
 
 ## Install
 
@@ -47,18 +53,18 @@ Run `/reload` to load it.
 
 | Option | Default | Effect |
 |---|---|---|
-| `layout` | `cards` | The pane design: `cards` or `rail`. |
-| `bashLines` | `10` | Lines per background shell, 1 to 100. In Pi, lines per tool call. |
-| `agentLines` | `5` | Tool calls per subagent, 1 to 50. |
-| `pollMs` | `1500` | How often the pane reads the transcript and the output files, in milliseconds. Claude Code only. |
+| `rows` | `10` | Log rows under the title row, 1 to 50. In Claude Code, never more than the band's height allows. |
+| `pollMs` | `1500` | How often the stream reads the transcript and the output files, in milliseconds. Claude Code only. |
+
+rearview keeps the newest 200 rows across all sources.
 
 In Claude Code, set them in `/plugin`, or from the shell:
 
 ```sh
-echo '{"bashLines": 20}' | claude plugin configure rearview@rearview --values-stdin
+echo '{"rows": 5}' | claude plugin configure rearview@rearview --values-stdin
 ```
 
-In Pi, put them under a `rearview` key in `settings.json`, for example `"rearview": { "layout": "rail", "bashLines": 20 }`, then run `/reload`.
+In Pi, put them under a `rearview` key in `settings.json`, for example `"rearview": { "rows": 5 }`, then run `/reload`.
 
 ## Development
 
