@@ -18,12 +18,13 @@ export function langOfPath(path: string): Lang | undefined {
 }
 
 // `cat src/a.ts`, `head -n 20 a.py`, `bat x.go`: the file's language. `git diff`, `git show`: diff.
-// The command is the last of a chain, as sourceTag reads it.
+// The command is the last of a chain, as sourceTag reads it; a pipe's first command prints the file
+// (`cat a.ts | less`). Of several files the first names the language.
 export function langOfCommand(command: string): Lang | undefined {
-  const words = command.trim().split(/\s+/)
+  const words = command.split('|')[0]!.trim().split(/\s+/)
   if (words[0] === 'git' && (words[1] === 'diff' || words[1] === 'show')) return 'diff'
   if (!/^(?:cat|head|tail|bat|batcat|less|more)$/.test(words[0] ?? '')) return undefined
-  const file = words.slice(1).reverse().find((x) => !x.startsWith('-') && !/^\d+$/.test(x))
+  const file = words.slice(1).find((x, i, all) => !x.startsWith('-') && !/^\d+$/.test(x) && !(/^(?:head|tail)$/.test(words[0]!) && /^-[nc]$/.test(all[i - 1] ?? '')))
   return file ? langOfPath(file.replace(/^["']|["']$/g, '')) : undefined
 }
 
@@ -32,8 +33,10 @@ export function langOfLine(line: string): Lang | undefined {
   if (/^\s*File "[^"]+", line \d+/.test(line)) return 'py'
   if (/^\s+at [\w.<>`[\]]+\(.*\) in .+:line \d+/.test(line)) return 'cs'
   if (/^(?:panic: |goroutine \d+ \[)/.test(line)) return 'go'
-  if (/^\s*[{[]/.test(line)) return 'json'
-  if (/^\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b/.test(line)) return 'sql'
+  // A log prefix (`[1/4]`, `[0]`, `[2024-05-01 …]`) also opens with `[`: JSON holds a quote and ends a value.
+  if (/^\s*[{[]/.test(line) && line.includes('"') && /[}\],]\s*$/.test(line)) return 'json'
+  // `DELETE /api/cart 204` and `WITH 3 warnings` open with a keyword too: SQL also names a clause.
+  if (/^\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b/.test(line) && /\b(?:FROM|INTO|SET|AS)\b/.test(line)) return 'sql'
   return undefined
 }
 

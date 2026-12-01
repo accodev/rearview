@@ -89,11 +89,12 @@ function endShell(list: RearviewTask[], id: string, status: RearviewStatus, now:
 
 // Start lines and notifications in the rows, oldest first. A shell that ended before the first read stays out.
 type Ended = { id: string; command: string; text: string; record: unknown; isError: boolean }
-// A subagent's final report: the Agent tool's result, matched to its task by the description.
-type Handback = { description: string; type: string; text: string }
+// A subagent's final report: the Agent tool's result, matched to its task by the spawned agent's id,
+// else by the description (an older build sends no agentId).
+type Handback = { description: string; type: string; agentId?: string; text: string }
 const AGENT_TOOLS = new Set(['Agent', 'Task'])
 // Each Agent call's description and type, by its tool_use_id, as commands holds Bash calls.
-const agentCalls = new Map<string, { description: string; type: string }>()
+const agentCalls = new Map<string, { description: string; type: string; agentId?: string }>()
 
 function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isFirst: boolean, ended1: Ended[], handbacks: Handback[]): RearviewTask[] {
   const ended = new Set<string>()
@@ -104,7 +105,7 @@ function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isF
       if (u.tool === 'Bash' && typeof command === 'string') commands.set(u.tool_use_id, command)
       const input = (u.input ?? {}) as { description?: unknown; subagent_type?: unknown }
       if (AGENT_TOOLS.has(u.tool) && typeof input.description === 'string') {
-        agentCalls.set(u.tool_use_id, { description: input.description, type: typeof input.subagent_type === 'string' ? input.subagent_type : 'agent' })
+        agentCalls.set(u.tool_use_id, { description: input.description, type: typeof input.subagent_type === 'string' ? input.subagent_type : 'agent', ...(u.agentId ? { agentId: u.agentId } : {}) })
       }
       if (u.tool === 'Bash' && (u.input as Record<string, unknown> | undefined)?.run_in_background === true) background.add(u.tool_use_id)
     }
@@ -161,7 +162,9 @@ async function readTranscript($: EngineInterface, list: RearviewTask[], now: num
   // The first read takes what already handed back as logged, as it does for ended shells.
   if (!isFirst) {
     for (const h of handbacks) {
-      const task = list.findLast((t) => t.key.startsWith('agent:') && t.label === h.description)
+      const task = h.agentId
+        ? list.find((t) => t.key === `agent:${h.agentId}`)
+        : list.findLast((t) => t.key.startsWith('agent:') && t.label === h.description)
       out.push(entry(task ?? { key: `handback:${h.type}`, tag: h.type, color: colorOf('handback', 0) }, 'handback', h.text, now))
     }
   }

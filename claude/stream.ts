@@ -202,7 +202,7 @@ export function levelOf(line: string): { level: Level; index: number; length: nu
 }
 
 export type Mark = Tone | 'url'
-// `bold`: a red, yellow or green highlight word, drawn bold as the approved board does; level words,
+// `bold`: a level word and a red, yellow or green highlight word, drawn bold as the approved board does;
 // durations and URLs are not.
 export type Highlight = { index: number; length: number; mark: Mark; bold?: boolean }
 
@@ -254,7 +254,7 @@ function slashOk(line: string, a: number, b: number): boolean {
 export function highlights(line: string): Highlight[] {
   const out: Highlight[] = []
   const lv = levelOf(line)
-  if (lv) out.push({ index: lv.index, length: lv.length, mark: lv.level })
+  if (lv) out.push({ index: lv.index, length: lv.length, mark: lv.level, bold: true })
   for (const [re, mark] of HIGHLIGHTS) {
     for (const m of line.matchAll(re)) {
       // A bare level word is levelOf's, which marks only the first: a second `WARN` draws plain.
@@ -418,7 +418,7 @@ export function ticker(view: View): string {
 
 // A Style that marks each tone and source with its own SGR code, and the parser that turns a marked
 // line back into runs, for a host that draws styled text runs (Claude Code's Text).
-// The new tones take SGR numbers no terminal draws (60-72): only runs() reads these lines.
+// The new tones take SGR numbers no terminal draws (60-71): only runs() reads these lines.
 const TONE_SGR: Record<Tone, number> = {
   dbg: 90, inf: 32, wrn: 33, err: 31, crt: 41, dim: 2, text: 37,
   handback: 60, read: 61, edit: 62, bash: 63, web: 64, kw: 65, str: 66, num: 67, type: 68, comment: 69, add: 70, del: 71,

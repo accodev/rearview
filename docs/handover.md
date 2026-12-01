@@ -70,7 +70,7 @@ Do not hook `tool.call` or `tool.run` on Bash. The types say a hook that may mat
 - An `AbovePromptList` hook moves rearview's row last. The band is shared with other mods (pullywog, hairline), and a rewrite may only reorder the rows it was handed.
 - Rows: a dim dashed rule (`╌`) across the full width, the title row (`rearview`, the sources in their colours), then the newest `rows` entries (default 10), never more than `maxRows - 2`. Each row is `HH:MM:SS.mmm`, the source tag, the line, cut to `bodyColumns`.
 - The time is when rearview first read the line: output files carry no times.
-- Levels: `DBG`/`DEBUG`, `INF`/`INFO`, `WRN`/`WARN`/`WARNING`, `ERR`/`ERROR`, `CRT`/`CRIT`/`CRITICAL`/`FATAL`, a word of its own. A bare word counts only in capitals; a marked one in any case: `[warn]`, `level=error`, `error:` at the line's start. Only the word takes the colour, from theme keys: inactive, success, warning, error, inverse error.
+- Levels: `DBG`/`DEBUG`, `INF`/`INFO`, `WRN`/`WARN`/`WARNING`, `ERR`/`ERROR`, `CRT`/`CRIT`/`CRITICAL`/`FATAL`, a word of its own. A bare word counts only in capitals; a marked one in any case: `[warn]`, `level=error`, `error:` at the line's start. Only the word takes the colour, bold, from theme keys: inactive, success, warning, error, inverse error.
 - A task's end is one dim row: `── <command> exited <code> after <age> ──`, or `done`/`failed`/`killed` when the code is 0 or unknown. The code comes from the notification's summary.
 - A finished task's source stays in the title row 30 s, then leaves. No source: `No background tasks.`
 - Collapsed (`isCollapsed`), the tree is not on screen: `$.ui.status` takes the ticker, `rearview <time> <tag> <line> · 2 ERR 1 CRT`. Expanded or off, the status is cleared.

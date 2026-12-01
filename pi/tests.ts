@@ -166,14 +166,14 @@ test('a URL is underlined where the host draws underline, plain where it does no
   assert.deepEqual(runs(markStyle.underline!('u')), [{ text: 'u', underline: true }])
 })
 
-test('red, yellow and green highlight words are bold; level words, durations and URLs are not', () => {
+test('level words and red, yellow and green highlight words are bold; durations and URLs are not', () => {
   const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: 'WRN failed warn ✓ 84ms http://a.io' }] }
   const got = runs(streamLines(v, 80, markStyle)[2]!)
   const of = (t: string) => got.find((r) => r.text === t)
   assert.deepEqual(of('failed'), { text: 'failed', tone: 'err', bold: true })
   assert.deepEqual(of('warn'), { text: 'warn', tone: 'wrn', bold: true })
   assert.deepEqual(of('✓'), { text: '✓', tone: 'inf', bold: true })
-  assert.deepEqual(of('WRN'), { text: 'WRN', tone: 'wrn' })
+  assert.deepEqual(of('WRN'), { text: 'WRN', tone: 'wrn', bold: true })
   assert.deepEqual(of('84ms'), { text: '84ms', tone: 'dim' })
   assert.deepEqual(of('http://a.io'), { text: 'http://a.io', underline: true })
 })
@@ -222,7 +222,7 @@ test('a cut URL in a slashed path keeps its underline', () => {
 
 const CLUSTERS = ['❤️', '1️⃣', '👨‍👩‍👧', '👩🏽‍💻', '🇮🇹', '🇯🇵', '👍🏿', '中文', '한', 'ｗ', 'é', 'a', ' ', 'error', '✓', '✅']
 // Every whole cluster a row may hold: the samples' and the row chrome's (rule, title, tag, time).
-const WHOLE = new Set([...CLUSTERS.flatMap(graphemes), ...graphemes('╌●rearview x 0123456789:.…')])
+const WHOLE = new Set([...CLUSTERS.flatMap(graphemes), ...graphemes('╌rearview x 0123456789:.…')])
 
 // Rows never pass the width pi-tui measures, and a cut never splits a cluster: pi-tui throws on a
 // line wider than the terminal.
@@ -431,4 +431,13 @@ test('a long code line is coloured fast', () => {
   streamLines(v, 3000, plain)
   codeSpans('"'.repeat(6000), 'ts')
   assert.ok(performance.now() - t0 < 50, `${performance.now() - t0} ms`)
+})
+
+test('JSON and SQL detection skip log prefixes and lone keywords; a pipe reads its first command', () => {
+  for (const l of ['[1/4] Resolving packages...', '[0] npm run dev exited', '[2024-05-01 12:00:03] boot', '[==========] 3 tests ran.', 'DELETE /api/cart/42 204', 'UPDATE available: 1.2.3', 'WITH 3 warnings'])
+    assert.equal(langOfLine(l), undefined, l)
+  assert.equal(langOfLine('{"level":30,"msg":"up"}'), 'json')
+  assert.equal(langOfLine('SELECT id FROM t'), 'sql')
+  assert.equal(langOfCommand('cat a.ts | less'), 'ts')
+  assert.equal(langOfCommand('cat a.ts b.py'), 'ts')
 })

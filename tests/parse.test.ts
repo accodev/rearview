@@ -122,15 +122,15 @@ test('highlights take whole words only', () => {
   expect(marks('TS23220 xTS2322')).toEqual([])
 })
 
-test('only red, yellow and green highlight words are bold', () => {
-  expect(highlights('ERROR failed 84ms http://a.io ✓').map((h) => h.bold === true)).toEqual([false, true, false, false, true])
+test('level words and red, yellow and green highlight words are bold', () => {
+  expect(highlights('ERROR failed 84ms http://a.io ✓').map((h) => h.bold === true)).toEqual([true, true, false, false, true])
 })
 
 test('words in paths, flags and numbers stay plain; level words draw alike', () => {
   for (const l of ['/src/components/error.tsx', 'src/utils/warn.ts', './error-boundary', 'fix/failed-login', '--fail-on-warn', 'ready-check', '1920×1080', 'a✓b'])
     expect(marks(l)).toEqual([])
   expect(marks('build failure: FAILED, success ok succeeded SUCCESS')).toEqual([['failure', 'err'], ['FAILED', 'err'], ['success', 'inf'], ['succeeded', 'inf'], ['SUCCESS', 'inf']])
-  expect(highlights('WARN first WARN second').map((h) => h.bold === true)).toEqual([false])
+  expect(highlights('WARN first WARN second').map((h) => h.bold === true)).toEqual([true])
   expect(marks('ok: error.')).toEqual([['error', 'err']])
 })
 
@@ -167,4 +167,14 @@ test('a long code line is scanned fast', () => {
   codeSpans(line, 'ts')
   codeSpans("'".repeat(6000), 'py')
   expect(performance.now() - t0).toBeLessThan(50)
+})
+
+test('JSON and SQL need more than their first character or word', () => {
+  for (const l of ['[1/4] Resolving packages...', '[0] npm run dev exited', '[2024-05-01 12:00:03] boot', '[==========] 3 tests ran.', 'DELETE /api/cart/42 204', 'UPDATE available: 1.2.3', 'WITH 3 warnings'])
+    expect(langOfLine(l)).toBeUndefined()
+  expect(langOfLine('{"level":30,"msg":"up"}')).toBe('json')
+  expect(langOfLine('UPDATE users SET a = 1')).toBe('sql')
+  expect(langOfCommand('cat a.ts | less')).toBe('ts')
+  expect(langOfCommand('cat a.ts b.py')).toBe('ts')
+  expect(langOfCommand('head -n 20 main.go')).toBe('go')
 })
