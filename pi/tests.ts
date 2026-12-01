@@ -200,13 +200,23 @@ test('a URL cut at the band edge stays underlined up to the cut', () => {
   assert.deepEqual(got.at(-1), { text: '…' })
 })
 
-test('a 3000-column row of slashed results draws fast and keeps the URL underlined', () => {
-  const v = (text: string): View => ({ sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text }] })
-  const t0 = Date.now()
-  streamLines(v('1/failed '.repeat(400) + 'a/'.repeat(1000) + 'failed'), 3000, markStyle)
-  assert.ok(Date.now() - t0 < 100, `${Date.now() - t0} ms`)
-  const got = runs(streamLines(v('see https://ci.io/runs/42/failed'), 80, markStyle)[2]!)
-  assert.deepEqual(got.at(-1), { text: 'https://ci.io/runs/42/failed', underline: true })
+test('a long slashed line finds its highlights fast', () => {
+  const line = ('a'.repeat(2000) + ' ' + '/error'.repeat(1000)).slice(0, 3236)
+  const t0 = performance.now()
+  highlights(line)
+  assert.ok(performance.now() - t0 < 50, `${performance.now() - t0} ms`)
+})
+
+test('a 3000-column row is cut fast', () => {
+  const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: 'x'.repeat(6000) }] }
+  const t0 = performance.now()
+  streamLines(v, 3000, plain)
+  assert.ok(performance.now() - t0 < 50, `${performance.now() - t0} ms`)
+})
+
+test('a cut URL in a slashed path keeps its underline', () => {
+  const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: 'see https://ci.io/runs/42/failed' }] }
+  assert.deepEqual(runs(streamLines(v, 80, markStyle)[2]!).at(-1), { text: 'https://ci.io/runs/42/failed', underline: true })
 })
 
 test('markStyle lines turn back into runs with their tones and sources', () => {
