@@ -2,14 +2,14 @@ import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, PluginOptions, Register, SessionMessage } from 'claude-code'
 
 import type { RearviewEntry, RearviewStatus, RearviewTask } from '../types'
-import { cleanLine, parseNotification, parseStart, readPlan, toolLine, type Start } from './parse.ts'
-import { endText, entry, lineEntries, sourceTag, markStyle, nextColor, push, runs, streamLines, ticker, type Entry, type Tone, type View } from './stream.ts'
+import { cleanLine, firstLine, parseNotification, parseStart, readPlan, toolLine, type Start } from './parse.ts'
+import { colorOf, endText, entry, kindOf, langOf, lineEntries, shadeOf, sourceTag, markStyle, nextColor, push, runs, streamLines, ticker, type Entry, type Tone, type View } from './stream.ts'
 
 const PLUGIN = 'rearview'
 const LINGER_MS = 30_000
 // Change a tag when its value's fields change: it declines what an earlier version stored.
-const tasks = atom({ plugin: 'rearview', key: 'tasks' } as const, [], { shape: 'tasks-5' })
-const log = atom({ plugin: 'rearview', key: 'log' } as const, [], { shape: 'log-1' })
+const tasks = atom({ plugin: 'rearview', key: 'tasks' } as const, [], { shape: 'tasks-6' })
+const log = atom({ plugin: 'rearview', key: 'log' } as const, [], { shape: 'log-2' })
 // Foreground Bash calls already logged, newest FOREGROUND_IDS, so a reload logs none twice.
 // null until the first read of the session: that read takes the calls already ended as logged.
 const foreground = atom({ plugin: 'rearview', key: 'foreground' } as const, null, { shape: 'foreground-2' })
@@ -24,12 +24,14 @@ function readSettings(o: PluginOptions): Settings {
   return { rows: n(o.rows, 10, 1, 50), pollMs: n(o.pollMs, 1500, 250, 60_000) }
 }
 
-// Terminal slots 0-15 take each person's color scheme; other surfaces take theme keys. Sources avoid
-// red, kept for errors. 'text' takes the surface's own text color.
-const SOURCE_TERMINAL = [6, 5, 4, 14, 13, 12, 10, 11, 3, 2].map((n) => `ansi256(${n})`)
-const SOURCE_THEME = ['suggestion', 'claude', 'permission', 'planMode', 'autoAccept', 'merged', 'ide', 'remember', 'warning', 'success']
-const TONE_TERMINAL: Partial<Record<Tone, string>> = { inf: 'ansi256(2)', wrn: 'ansi256(3)', err: 'ansi256(1)', crt: 'ansi256(1)' }
-const TONE_THEME: Partial<Record<Tone, string>> = { inf: 'success', wrn: 'warning', err: 'error', crt: 'error' }
+// Theme keys on every surface, so the stream follows the person's theme. A source takes its kind's key;
+// red stays for errors. 'text' takes the surface's own text color.
+const KIND_KEY = { bg: 'bashBorder', fg: 'ide', agent: 'planMode', handback: 'claude' } as const
+const TONE_KEY: Partial<Record<Tone, string>> = {
+  dbg: 'inactive', dim: 'inactive', comment: 'inactive', inf: 'success', wrn: 'warning', err: 'error', crt: 'error',
+  handback: 'claude', kw: 'autoAccept', str: 'planMode', num: 'claude', type: 'suggestion', add: 'success', del: 'error',
+  read: 'suggestion', edit: 'merged', bash: 'bashBorder', web: 'autoAccept',
+}
 
 // Bookkeeping the drawing does not read; a hot reload starts it over from the transcript.
 let settings = readSettings({})
@@ -60,11 +62,16 @@ function addForeground(list: RearviewTask[], id: string, command: string, text: 
   const code = EXIT_CODE.exec(text)
   const title = cleanLine(command.split('\n')[0]!)
   const task: RearviewTask = {
-    key, kind: 'bash', tag: sourceTag(title), label: title, color: nextColor(list), startedAt: now,
+    key, kind: 'bash', tag: sourceTag(title), label: title, color: nextColor(list, 'fg'), startedAt: now, ...lang(title),
     status: isError ? 'failed' : 'done', endedAt: now, partial: '', ...(code ? { exit: Number(code[1]) } : {}),
   }
   out.push(...lineEntries(task, lines.slice(-FOREGROUND_LINES), now))
   return [...list, task]
+}
+
+function lang(command: string): { lang?: NonNullable<RearviewTask['lang']> } {
+  const l = langOf(command)
+  return l ? { lang: l } : {}
 }
 
 const isFinished = (t: RearviewTask) => t.status !== 'running'
@@ -73,7 +80,7 @@ function addShell(list: RearviewTask[], start: Start, command: string | undefine
   const key = `bash:${start.id}`
   if (list.some((t) => t.key === key)) return list
   const title = command ? cleanLine(command.split('\n')[0]!) : start.id
-  return [...list, { key, kind: 'bash', tag: command ? sourceTag(title) : start.id, label: title, color: nextColor(list), startedAt: now, status: 'running', path: start.path, partial: '' }]
+  return [...list, { key, kind: 'bash', tag: command ? sourceTag(title) : start.id, label: title, color: nextColor(list, 'bg'), startedAt: now, ...(command ? lang(title) : {}), status: 'running', path: start.path, partial: '' }]
 }
 
 function endShell(list: RearviewTask[], id: string, status: RearviewStatus, now: number, exit?: number): RearviewTask[] {
@@ -82,14 +89,23 @@ function endShell(list: RearviewTask[], id: string, status: RearviewStatus, now:
 
 // Start lines and notifications in the rows, oldest first. A shell that ended before the first read stays out.
 type Ended = { id: string; command: string; text: string; record: unknown; isError: boolean }
+// A subagent's final report: the Agent tool's result, matched to its task by the description.
+type Handback = { description: string; type: string; text: string }
+const AGENT_TOOLS = new Set(['Agent', 'Task'])
+// Each Agent call's description and type, by its tool_use_id, as commands holds Bash calls.
+const agentCalls = new Map<string, { description: string; type: string }>()
 
-function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isFirst: boolean, ended1: Ended[]): RearviewTask[] {
+function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isFirst: boolean, ended1: Ended[], handbacks: Handback[]): RearviewTask[] {
   const ended = new Set<string>()
   const background = new Set<string>()
   for (const row of rows) {
     for (const u of row.toolUses) {
       const command = (u.input as Record<string, unknown> | undefined)?.command
       if (u.tool === 'Bash' && typeof command === 'string') commands.set(u.tool_use_id, command)
+      const input = (u.input ?? {}) as { description?: unknown; subagent_type?: unknown }
+      if (AGENT_TOOLS.has(u.tool) && typeof input.description === 'string') {
+        agentCalls.set(u.tool_use_id, { description: input.description, type: typeof input.subagent_type === 'string' ? input.subagent_type : 'agent' })
+      }
       if (u.tool === 'Bash' && (u.input as Record<string, unknown> | undefined)?.run_in_background === true) background.add(u.tool_use_id)
     }
     const texts: [string, string | undefined][] = [
@@ -112,6 +128,13 @@ function scanRows(list: RearviewTask[], rows: SessionMessage[], now: number, isF
   for (const row of rows) {
     if (row.role !== 'user') continue
     for (const r of row.toolResults ?? []) {
+      const call = agentCalls.get(r.tool_use_id)
+      // An async agent's result is its launch message: its report comes later, by no API rearview reads.
+      const agentRec = (r.result ?? {}) as { status?: unknown }
+      if (call && !r.isError && agentRec.status !== 'async_launched' && !/^Async agent launched/.test(r.text)) {
+        const text = firstLine(r.text.replace(/^\s+/, ''))
+        if (text) handbacks.push({ ...call, text })
+      }
       const command = commands.get(r.tool_use_id)
       const rec = r.result as { backgroundTaskId?: unknown } | undefined
       if (command === undefined || background.has(r.tool_use_id) || rec?.backgroundTaskId !== undefined || parseStart(r.text)) continue
@@ -133,7 +156,15 @@ async function readTranscript($: EngineInterface, list: RearviewTask[], now: num
   const tail = rows.at(-1)?.uuid
   if (tail) lastUuid = tail
   const ended: Ended[] = []
-  list = scanRows(list, rows, now, isFirst, ended)
+  const handbacks: Handback[] = []
+  list = scanRows(list, rows, now, isFirst, ended, handbacks)
+  // The first read takes what already handed back as logged, as it does for ended shells.
+  if (!isFirst) {
+    for (const h of handbacks) {
+      const task = list.findLast((t) => t.key.startsWith('agent:') && t.label === h.description)
+      out.push(entry(task ?? { key: `handback:${h.type}`, tag: h.type, color: colorOf('handback', 0) }, 'handback', h.text, now))
+    }
+  }
   const stored = await read($, foreground)
   // The session's first read takes what already ended as logged; after a reload or a compaction the
   // stored IDs say what is new.
@@ -177,7 +208,7 @@ async function readAgents($: EngineInterface, list: RearviewTask[], now: number,
     const key = `agent:${a.id}`
     let i = next.findIndex((t) => t.key === key)
     if (i < 0) {
-      next.push({ key, kind: a.type, tag: a.type, label: a.description, color: nextColor(next), startedAt: a.startTime, status: 'running', partial: '' })
+      next.push({ key, kind: a.type, tag: a.type, label: a.description, color: nextColor(next, 'agent'), startedAt: a.startTime, status: 'running', partial: '' })
       i = next.length - 1
     }
     const task = next[i]!
@@ -304,7 +335,6 @@ export const register: Register = (on, options) => {
     // Collapsed, the band draws nothing: the newest line goes to the status line.
     setTicker($, e.props.isCollapsed ? ticker(view) : undefined)
     const { Box, Text } = $.ui.resolve(e)
-    const isTerminal = e.surface === 'terminal'
     // The rule, the title and one row: a band with less room gets nothing.
     if (e.props.maxRows < 3) return next(e)
     const rows = Math.min(settings.rows, e.props.maxRows - 2)
@@ -314,11 +344,10 @@ export const register: Register = (on, options) => {
         {lines.map((line) => (
           <Text wrap="truncate">
             {runs(line || ' ').map((r) => {
-              const c = r.source !== undefined
-                ? (isTerminal ? SOURCE_TERMINAL : SOURCE_THEME)[r.source % SOURCE_TERMINAL.length]
-                : r.tone && (isTerminal ? TONE_TERMINAL : TONE_THEME)[r.tone]
+              const shade = r.source === undefined ? 0 : shadeOf(r.source)
+              const c = r.source !== undefined ? KIND_KEY[kindOf(r.source)] : r.tone && TONE_KEY[r.tone]
               return (
-                <Text {...(c ? { color: c } : {})} dimColor={r.tone === 'dim' || r.tone === 'dbg'} bold={r.bold === true} underline={r.underline === true} inverse={r.tone === 'crt'}>
+                <Text {...(c ? { color: c } : {})} dimColor={shade === 2 || r.tone === 'dim' || r.tone === 'dbg' || r.tone === 'comment'} bold={r.bold === true || shade === 1 || r.tone === 'kw'} underline={r.underline === true} inverse={r.tone === 'crt'}>
                   {r.text}
                 </Text>
               )

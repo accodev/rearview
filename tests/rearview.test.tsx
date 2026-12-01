@@ -94,10 +94,12 @@ test('a background shell streams its lines with time, tag and level, then its en
 
   const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
   let got = await rows(ui)
-  expect(got[0]).toMatch(/^rearview ● npm run dev$/)
+  expect(got[0]).toMatch(/^rearview  npm run dev$/)
   expect(got.slice(1).map((r) => r.slice(13))).toEqual(['dev INF listening', 'dev WRN slow'])
   // Only the level word takes the level's colour.
-  expect(await ui.find({ type: 'Text', text: 'WRN', color: 'ansi256(3)' } as never)).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'WRN', color: 'warning' } as never)).toBeDefined()
+  // A background shell takes the bashBorder key, on the terminal too.
+  expect(await ui.find({ type: 'Text', text: 'npm run dev', color: 'bashBorder' } as never)).toBeDefined()
 
   state.file += '\nfour\n'
   await clock.advance(1500)
@@ -112,7 +114,7 @@ test('a background shell streams its lines with time, tag and level, then its en
   await ui.unmount()
 })
 
-test('a subagent streams its tool calls only, with an arrow', async ($, on) => {
+test('a subagent streams its tool calls only, the tool name bold in its key', async ($, on) => {
   const clock = mock.clock(on)
   const { state, toggle } = engine(on)
   state.agents = [{ id: 'a1', description: 'Find the parser', type: 'Explore', status: 'running', taskStatus: 'running', label: '', startTime: clock.now() - 65_000, kind: 'local_agent' }]
@@ -126,7 +128,9 @@ test('a subagent streams its tool calls only, with an arrow', async ($, on) => {
   await clock.advance(1500)
   const ui = await $.ui.mount({ ...band(), surface: 'desktop' })
   const got = await rows(ui)
-  expect(got.slice(1).map((r) => r.slice(13))).toEqual(['Explore → Read src/a.ts', 'Explore → Grep refresh'])
+  expect(got.slice(1).map((r) => r.slice(13))).toEqual(['Explore Read src/a.ts', 'Explore Grep refresh'])
+  expect(await ui.find({ type: 'Text', text: 'Read', color: 'suggestion', bold: true } as never)).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Explore', color: 'planMode' } as never)).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Looking around/ })).toBeUndefined()
 
   state.agents = [{ ...(state.agents[0] as object), status: 'completed', taskStatus: 'completed' }]
@@ -239,7 +243,7 @@ test('after a hot reload a subagent logs no tool call twice', async ($, on) => {
   await clock.settle()
   await clock.advance(1500)
   const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
-  expect((await rows(ui)).slice(1).map((r) => r.slice(13))).toEqual(['Explore → Read src/a.ts', 'Explore → Grep auth'])
+  expect((await rows(ui)).slice(1).map((r) => r.slice(13))).toEqual(['Explore Read src/a.ts', 'Explore Grep auth'])
   await ui.unmount()
 })
 
@@ -381,4 +385,51 @@ test('a foreground call shows its last 20 lines with text, blank lines left out 
   const got = (await rows(ui)).slice(1).map((r) => r.slice(13))
   await ui.unmount()
   expect(got.filter((r) => !r.includes('──'))).toHaveLength(20)
+})
+
+test("a subagent's final report gets a handback row in the claude key", async ($, on) => {
+  const clock = mock.clock(on)
+  const { state, add, toggle } = engine(on)
+  add({ role: 'user', text: 'hi' })
+  state.agents = [{ id: 'a1', description: 'Find the parser', type: 'Explore', status: 'running', taskStatus: 'running', label: '', startTime: clock.now(), kind: 'local_agent' }]
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
+  await clock.settle()
+  add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'g1', tool: 'Agent', input: { description: 'Find the parser', subagent_type: 'Explore', prompt: 'x' } }] })
+  add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: 'g2', tool: 'Agent', input: { description: 'Later', subagent_type: 'Explore', prompt: 'y' } }] })
+  add({ role: 'user', text: '', toolResults: [
+    { tool_use_id: 'g1', text: '\nThe parser is in src/parse.ts.\nMore detail.', isError: false },
+    { tool_use_id: 'g2', text: 'Async agent launched successfully.', isError: false, result: { status: 'async_launched' } },
+  ] })
+  await clock.advance(1500)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  const got = (await rows(ui)).map((r) => r.slice(13))
+  expect(got.filter((r) => r.includes('handback'))).toEqual(['Explore handback: The parser is in src/parse.ts.'])
+  expect(await ui.find({ type: 'Text', text: 'handback:', color: 'claude', bold: true } as never)).toBeDefined()
+  await ui.unmount()
+})
+
+test('a foreground cat of a TypeScript file colours its code; tasks of one kind cycle shades', { options: { rows: 30 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const { add, toggle } = engine(on)
+  add({ role: 'user', text: 'hi' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(toggle())
+  await clock.settle()
+  for (const [id, command, out] of [['f1', 'cat src/a.ts', 'const n = 42 // why'], ['f2', 'echo b', 'b'], ['f3', 'echo c', 'c']]) {
+    add({ role: 'assistant', text: '', toolUses: [{ tool_use_id: id, tool: 'Bash', input: { command } }] })
+    add({ role: 'user', text: '', toolResults: [{ tool_use_id: id, text: out, isError: false, result: { stdout: out, stderr: '' } }] })
+  }
+  await clock.advance(1500)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: 'const', color: 'autoAccept', bold: true } as never)).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '42', color: 'claude' } as never)).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '// why', color: 'inactive' } as never)).toBeDefined()
+  // Three foreground calls: plain, bold, dim, all in the ide key.
+  const titles = await ui.findAll({ type: 'Text', color: 'ide' } as never) as unknown as { text?: string; props: { bold?: boolean; dimColor?: boolean } }[]
+  const shade = (t: string) => titles.find((x) => x.text === t)?.props
+  expect(shade('cat src/a.ts')).toMatchObject({ bold: false, dimColor: false })
+  expect(shade('echo b')).toMatchObject({ bold: true, dimColor: false })
+  expect(shade('echo c')).toMatchObject({ bold: false, dimColor: true })
+  await ui.unmount()
 })

@@ -47,7 +47,7 @@ Do not hook `tool.call` or `tool.run` on Bash. The types say a hook that may mat
 ### Subagents
 
 - `$.agent.list()` gives each subagent with `id`, `description`, `type`, `status`, `taskStatus`, `label`, `startTime`. Show those with `taskStatus` `running` (and `pending`).
-- `$.session.messages({ agentId, last: 40 })` gives the subagent's own rows. Each assistant row's `toolUses` becomes one stream row, `→ Tool arg` (`Bash npm test`, `Read src/a.ts`). Its prose stays out: the rows are tool calls only. Each tool_use_id is logged once.
+- `$.session.messages({ agentId, last: 40 })` gives the subagent's own rows. Each assistant row's `toolUses` becomes one stream row, `Tool arg` (`Bash npm test`, `Read src/a.ts`), the tool name bold in its colour. Its prose stays out: the rows are tool calls only. Each tool_use_id is logged once.
 - This needs no JSONL parsing and no output file. The handover's plan to parse the agent's `.output` JSONL is dropped.
 
 ### Reading the transcript cheaply
@@ -70,7 +70,7 @@ Do not hook `tool.call` or `tool.run` on Bash. The types say a hook that may mat
 - An `AbovePromptList` hook moves rearview's row last. The band is shared with other mods (pullywog, hairline), and a rewrite may only reorder the rows it was handed.
 - Rows: a dim dashed rule (`╌`) across the full width, the title row (`rearview`, the sources in their colours), then the newest `rows` entries (default 10), never more than `maxRows - 2`. Each row is `HH:MM:SS.mmm`, the source tag, the line, cut to `bodyColumns`.
 - The time is when rearview first read the line: output files carry no times.
-- Levels: `DBG`/`DEBUG`, `INF`/`INFO`, `WRN`/`WARN`/`WARNING`, `ERR`/`ERROR`, `CRT`/`CRIT`/`CRITICAL`/`FATAL`, a word of its own. A bare word counts only in capitals; a marked one in any case: `[warn]`, `level=error`, `error:` at the line's start. Only the word takes the colour: dim, green, yellow, red, inverse red.
+- Levels: `DBG`/`DEBUG`, `INF`/`INFO`, `WRN`/`WARN`/`WARNING`, `ERR`/`ERROR`, `CRT`/`CRIT`/`CRITICAL`/`FATAL`, a word of its own. A bare word counts only in capitals; a marked one in any case: `[warn]`, `level=error`, `error:` at the line's start. Only the word takes the colour, from theme keys: inactive, success, warning, error, inverse error.
 - A task's end is one dim row: `── <command> exited <code> after <age> ──`, or `done`/`failed`/`killed` when the code is 0 or unknown. The code comes from the notification's summary.
 - A finished task's source stays in the title row 30 s, then leaves. No source: `No background tasks.`
 - Collapsed (`isCollapsed`), the tree is not on screen: `$.ui.status` takes the ticker, `rearview <time> <tag> <line> · 2 ERR 1 CRT`. Expanded or off, the status is cleared.
@@ -86,7 +86,7 @@ Pi 1.6.0 has no background shells and no subagents. Its README says it "skips fe
 
 Pi does stream running tool output: `tool_execution_start`, `tool_execution_update` (`partialResult`) and `tool_execution_end`, interleaved across tools in parallel tool mode. The Pi extension draws the same stream for the tool calls: a widget above the editor (`ctx.ui.setWidget`). A bash partial result holds the whole output from its first line, cut to its last 2,000 lines or 50 KB; `details.truncation` then gives `totalLines` and `outputLines`. The extension counts the lines it logged and logs only those past that count. The final result logs only for a tool that sent partial results, and its `Command exited with code N` gives the end row's exit code. `/rearview` shows the widget and a second `/rearview` hides it; idle, it shows `No background tasks.` Pi has no band to collapse, so no ticker.
 
-Pi subagents come from extensions. A tool call whose partial result carries `details.results` (the `subagent` tool of Pi's `examples/extensions/subagent`, which streams `makeDetails([currentResult])` through `onUpdate`) logs one source per result: tag the agent's name, title the task's first line, rows its new `toolCall` parts as `→ tool arg`. `pending` and `running` show as running, `completed` as done, `failed` as failed, `aborted` as killed.
+Pi subagents come from extensions. A tool call whose partial result carries `details.results` (the `subagent` tool of Pi's `examples/extensions/subagent`, which streams `makeDetails([currentResult])` through `onUpdate`) logs one source per result: tag the agent's name, title the task's first line, rows its new `toolCall` parts as `tool arg`, and its last assistant text as a `handback:` row. `pending` and `running` show as running, `completed` as done, `failed` as failed, `aborted` as killed.
 
 The AGENTS.md parity rule names the missing host API: Pi 1.6.0 has no background task list and no subagent API.
 

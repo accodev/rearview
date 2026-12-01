@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { visibleWidth, type TUI } from '@earendil-works/pi-tui'
-import { ROWS, streamLines, type Style, type Tone } from '../claude/stream.ts'
+import { kindOf, ROWS, shadeOf, streamLines, type Kind, type Style, type Tone } from '../claude/stream.ts'
 import { emptyStream, finishCall, prune, startCall, updateCall, view } from './panel.ts'
 
 const WIDGET = 'rearview'
@@ -14,10 +14,17 @@ export function readSettings(raw: unknown): Settings {
   return { rows: Number.isFinite(x) && x > 0 ? Math.min(50, x) : ROWS }
 }
 
-// Levels as in Claude Code: DBG dim, INF green, WRN yellow, ERR red, CRT inverse red.
-const TONE = { dbg: 'dim', inf: 'success', wrn: 'warning', err: 'error', crt: 'error', dim: 'dim', text: 'text' } as const satisfies Record<Tone, string>
-// One colour per source; red stays for errors.
-const SOURCES = ['syntaxVariable', 'accent', 'mdLink', 'bashMode', 'thinkingHigh', 'syntaxString', 'mdHeading', 'thinkingXhigh', 'warning', 'success'] as const
+// Pi theme tokens nearest the Claude Code theme keys, so the stream follows the person's theme.
+const TONE = {
+  dbg: 'dim', inf: 'success', wrn: 'warning', err: 'error', crt: 'error', dim: 'dim', text: 'text',
+  handback: 'customMessageLabel', kw: 'syntaxKeyword', str: 'syntaxString', num: 'syntaxNumber', type: 'syntaxType',
+  comment: 'syntaxComment', add: 'toolDiffAdded', del: 'toolDiffRemoved',
+  read: 'mdLink', edit: 'syntaxFunction', bash: 'bashMode', web: 'thinkingHigh',
+} as const satisfies Record<Tone, string>
+// A source takes its kind's token; red stays for errors.
+const KIND = { bg: 'bashMode', fg: 'toolTitle', agent: 'accent', handback: 'customMessageLabel' } as const satisfies Record<Kind, string>
+// pi-tui's theme has no dim attribute: SGR 2 and 22 around the text.
+const faint = (s: string) => `\x1b[2m${s}\x1b[22m`
 
 export default function rearview(pi: ExtensionAPI) {
   let settings = readSettings(undefined)
@@ -43,7 +50,11 @@ export default function rearview(pi: ExtensionAPI) {
       tui = t
       const style: Style = {
         fg: (tone, s) => (tone === 'crt' ? theme.inverse(theme.fg(TONE[tone], s)) : theme.fg(TONE[tone], s)),
-        source: (color, s) => theme.fg(SOURCES[color % SOURCES.length]!, s),
+        source: (color, s) => {
+          const text = theme.fg(KIND[kindOf(color)], s)
+          const shade = shadeOf(color)
+          return shade === 1 ? theme.bold(text) : shade === 2 ? faint(text) : text
+        },
         bold: (s) => theme.bold(s),
         underline: (s) => theme.underline(s),
       }

@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { cells, streamLines, ticker, type Entry, type Source, type Style, type Tone, type View } from '../claude/stream.ts'
+import { cells, streamLines, ticker, colorOf, kindOf, shadeOf, type Entry, type Kind, type Source, type Style, type Tone, type View } from '../claude/stream.ts'
 
 type Layer = { row: number; col: number; lines: string[] }
 type Scene = { columns: number; rows: string[]; layers?: Layer[] }
@@ -53,23 +53,25 @@ function ansiToHtml(line: string): string {
   let bg: string | null = null
   let bold = false
   let underline = false
+  let faint = false
   let html = ''
   for (const part of bare.split(/(\x1b\[[0-9;]*m)/)) {
     const sgr = /^\x1b\[([0-9;]*)m$/.exec(part)
     if (!sgr) {
       if (!part) continue
-      const style = [fg && `color:${fg}`, bg && `background:${bg}`, bold && 'font-weight:700', underline && 'text-decoration:underline'].filter(Boolean).join(';')
+      const style = [fg && `color:${fg}`, bg && `background:${bg}`, bold && 'font-weight:700', faint && 'opacity:.62', underline && 'text-decoration:underline'].filter(Boolean).join(';')
       html += style ? `<span style="${style}">${escape(part)}</span>` : escape(part)
       continue
     }
     const codes = (sgr[1] || '0').split(';').map(Number)
     for (let i = 0; i < codes.length; i++) {
       const c = codes[i]!
-      if (c === 0) [fg, bg, bold, underline] = [null, null, false, false]
+      if (c === 0) [fg, bg, bold, underline, faint] = [null, null, false, false, false]
+      else if (c === 2) faint = true
       else if (c === 4) underline = true
       else if (c === 24) underline = false
       else if (c === 1) bold = true
-      else if (c === 22) bold = false
+      else if (c === 22) [bold, faint] = [false, false]
       else if (c >= 30 && c <= 37) fg = PALETTE[c - 30]!
       else if (c >= 90 && c <= 97) fg = PALETTE[c - 90 + 8]!
       else if (c === 39) fg = null
@@ -111,22 +113,26 @@ function page(scene: Scene): string {
 const ESC = '\x1b'
 const dim = (s: string) => `${ESC}[90m${s}${ESC}[39m`
 const bold = (s: string) => `${ESC}[1m${s}${ESC}[22m`
-// The hosts' colours: terminal slots for the levels and the sources, as claude/register.tsx has them.
-const TONE: Record<Tone, string> = { dbg: '90', inf: '32', wrn: '33', err: '31', crt: '41;30', dim: '90', text: '39' }
-const SOURCE = [6, 5, 4, 14, 13, 12, 10, 11, 3, 2]
+// The theme keys' colours in Claude Code's dark theme, as terminal slots near them.
+const TONE: Record<Tone, string> = {
+  dbg: '90', inf: '32', wrn: '33', err: '31', crt: '41;30', dim: '90', text: '39',
+  handback: '38;5;209', kw: '38;5;12', str: '38;5;13', num: '38;5;209', type: '38;5;14', comment: '90', add: '32', del: '31',
+  read: '38;5;14', edit: '38;5;13', bash: '38;5;5', web: '38;5;12',
+}
+const KIND: Record<Kind, number> = { bg: 5, fg: 4, agent: 13, handback: 209 }
 const style: Style = {
   fg: (t, s) => `${ESC}[${TONE[t]}m${s}${ESC}[0m`,
-  source: (c, s) => `${ESC}[38;5;${SOURCE[c % SOURCE.length]}m${s}${ESC}[0m`,
+  source: (c, s) => `${ESC}[${shadeOf(c) === 1 ? '1;' : shadeOf(c) === 2 ? '2;' : ''}38;5;${KIND[kindOf(c)]}m${s}${ESC}[0m`,
   bold,
   underline: (s) => `${ESC}[4m${s}${ESC}[24m`,
 }
 
 const t0 = new Date(2026, 11, 1, 14, 32, 7, 9).getTime()
 const sources: Source[] = [
-  { key: 'dev', tag: 'dev', title: 'npm run dev', color: 0 },
-  { key: 'test', tag: 'test', title: 'npm test', color: 1 },
-  { key: 'ex', tag: 'Explore', title: 'Explore', color: 2 },
-  { key: 'build', tag: 'build', title: 'npm run build', color: 3 },
+  { key: 'dev', tag: 'dev', title: 'npm run dev', color: colorOf('bg', 0) },
+  { key: 'test', tag: 'test', title: 'npm test', color: colorOf('bg', 1) },
+  { key: 'ex', tag: 'Explore', title: 'Explore', color: colorOf('agent', 0) },
+  { key: 'build', tag: 'build', title: 'npm run build', color: colorOf('bg', 2) },
 ]
 const by = new Map(sources.map((x) => [x.key, x]))
 const e = (ms: number, key: string, text: string, kind: Entry['kind'] = 'line'): Entry => ({ at: t0 + ms, source: key, tag: by.get(key)!.tag, color: by.get(key)!.color, kind, text })
@@ -145,6 +151,7 @@ const entries: Entry[] = [
   e(1901, 'build', 'ERR src/cart.ts(42,7): error TS2322'),
   e(1902, 'build', '── npm run build exited 1 after 6s ──', 'end'),
   e(2291, 'dev', 'INF GET /api/orders 200 212ms'),
+  e(2600, 'ex', 'token refresh lives in src/auth/session.ts:41', 'handback'),
   e(2865, 'dev', 'DBG cache hit orders:page=1'),
 ]
 const v: View = { sources, entries }

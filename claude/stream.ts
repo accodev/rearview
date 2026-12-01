@@ -3,16 +3,30 @@
 // scripts/screenshots.ts all call it. Every glyph used here takes one terminal cell.
 
 import { cleanLine } from './parse.ts'
+import { codeSpans, langOfCommand, langOfLine, type CodeTone, type Lang } from './syntax.ts'
 
-// A source is one task: a background shell, a subagent or (Pi) a tool call. color indexes SOURCE_COLORS.
+// A source is one task: a background shell, a subagent or (Pi) a tool call. color is its kind and
+// shade: kind index * SHADES + shade (colorOf).
 export type Source = { key: string; tag: string; title: string; color: number }
-// line: a line of output; tool: a subagent's tool call; end: the row that closes a task.
-// tag and color are the source's, kept so a row keeps them after its source leaves the legend.
-export type Entry = { at: number; source: string; tag: string; color: number; kind: 'line' | 'tool' | 'end'; text: string }
-export type From = { key: string; tag: string; color: number }
+// line: a line of output; tool: a subagent's tool call; end: the row that closes a task; handback: a
+// subagent's final report. tag and color are the source's, kept so a row keeps them after its source
+// leaves the legend. lang: the source's language, when its command names one.
+export type Entry = { at: number; source: string; tag: string; color: number; kind: 'line' | 'tool' | 'end' | 'handback'; text: string; lang?: Lang }
+export type From = { key: string; tag: string; color: number; lang?: Lang }
 export type View = { sources: Source[]; entries: Entry[] }
 export type Level = 'dbg' | 'inf' | 'wrn' | 'err' | 'crt'
-export type Tone = Level | 'dim' | 'text'
+// handback: the handback label. read, edit, bash, web: a subagent's tool name.
+export type ToolTone = 'read' | 'edit' | 'bash' | 'web'
+export type Tone = Level | 'dim' | 'text' | 'handback' | ToolTone | CodeTone
+
+// A source's kind picks its hue, each host's theme key or token for it; tasks of one kind cycle three
+// shades: plain, bold, dim.
+export type Kind = 'bg' | 'fg' | 'agent' | 'handback'
+export const KINDS: readonly Kind[] = ['bg', 'fg', 'agent', 'handback']
+export const SHADES = 3
+export const colorOf = (kind: Kind, shade: number): number => KINDS.indexOf(kind) * SHADES + (shade % SHADES)
+export const kindOf = (color: number): Kind => KINDS[Math.floor(color / SHADES) % KINDS.length]!
+export const shadeOf = (color: number): number => color % SHADES
 export type Style = {
   fg: (tone: Tone, s: string) => string
   source: (color: number, s: string) => string
@@ -22,8 +36,6 @@ export type Style = {
 }
 export type StreamOptions = { rows?: number; width?: (s: string) => number }
 
-// Each host maps these slots to its own colours: terminal slots 0-15 in Claude Code, theme keys in Pi.
-export const SOURCE_COLORS = 10
 // Entries kept across all tasks; the oldest go first.
 export const BUFFER = 200
 export const ROWS = 10
@@ -127,7 +139,7 @@ export function clock(ms: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`
 }
 
-function lastCommand(command: string): string {
+export function lastCommand(command: string): string {
   const parts: string[] = []
   let quote = ''
   let at = 0
@@ -189,7 +201,7 @@ export function levelOf(line: string): { level: Level; index: number; length: nu
   return m ? { level: LEVELS[m[1]!.toLowerCase()]!, index: m.index, length: m[1]!.length } : undefined
 }
 
-export type Mark = Level | 'dim' | 'url'
+export type Mark = Tone | 'url'
 // `bold`: a red, yellow or green highlight word, drawn bold as the approved board does; level words,
 // durations and URLs are not.
 export type Highlight = { index: number; length: number; mark: Mark; bold?: boolean }
@@ -261,10 +273,13 @@ export function push(entries: readonly Entry[], add: readonly Entry[]): Entry[] 
   return add.length === 0 ? [...entries] : [...entries, ...add].slice(-BUFFER)
 }
 
+// A source's language: what its command prints (`cat a.ts`, `git diff`).
+export const langOf = (command: string): Lang | undefined => langOfCommand(lastCommand(command))
+
 export const entry = (from: From, kind: Entry['kind'], text: string, at: number): Entry => ({ at, source: from.key, tag: from.tag, color: from.color, kind, text })
 // A blank line would draw as an empty row at the bottom of the stream, so none enters the log.
 export const lineEntries = (from: From, lines: readonly string[], at: number): Entry[] =>
-  lines.map(cleanLine).filter((l) => l.trim() !== '').map((l) => entry(from, 'line', l, at))
+  lines.map(cleanLine).filter((l) => l.trim() !== '').map((l) => ({ ...entry(from, 'line', l, at), ...(from.lang ? { lang: from.lang } : {}) }))
 
 // `── npm run build exited 1 after 6s ──`, `── npm test done after 7s ──`.
 // Without `ms` the row names no age: a foreground call's transcript rows carry no times.
@@ -272,24 +287,61 @@ export function endText(title: string, status: string, exit: number | undefined,
   return `── ${title} ${exit ? `exited ${exit}` : status}${ms === undefined ? '' : ` after ${duration(ms)}`} ──`
 }
 
-// The first colour slot no current source holds.
-export function nextColor(sources: readonly { color: number }[]): number {
-  const used = new Set(sources.map((s) => s.color))
-  for (let c = 0; c < SOURCE_COLORS; c++) if (!used.has(c)) return c
-  return sources.length % SOURCE_COLORS
+// The first shade of the kind no current source of that kind holds; past three, they start over.
+export function nextColor(sources: readonly { color: number }[], kind: Kind): number {
+  const same = sources.filter((s) => kindOf(s.color) === kind)
+  const used = new Set(same.map((s) => shadeOf(s.color)))
+  for (let shade = 0; shade < SHADES; shade++) if (!used.has(shade)) return colorOf(kind, shade)
+  return colorOf(kind, same.length)
+}
+
+// A subagent's tool name and its tone; any other tool's name is bold alone.
+const TOOL_TONE: Record<string, ToolTone> = {
+  read: 'read', grep: 'read', glob: 'read', find: 'read', ls: 'read',
+  edit: 'edit', write: 'edit', multiedit: 'edit', notebookedit: 'edit',
+  bash: 'bash', webfetch: 'web', websearch: 'web',
+}
+
+// Highlights and syntax of one line. Highlight words win: a syntax span loses the parts they cover.
+function lineSpans(line: string, lang: Lang | undefined): Highlight[] {
+  const hs = highlights(line)
+  const code = lang ?? langOfLine(line)
+  if (!code) return hs
+  const out = [...hs]
+  for (const s of codeSpans(line, code)) {
+    let a = s.index
+    const end = s.index + s.length
+    for (const h of hs) {
+      if (h.index + h.length <= a || h.index >= end) continue
+      if (h.index > a) out.push({ index: a, length: h.index - a, mark: s.tone, ...(s.bold ? { bold: true } : {}) })
+      a = Math.max(a, h.index + h.length)
+    }
+    if (a < end) out.push({ index: a, length: end - a, mark: s.tone, ...(s.bold ? { bold: true } : {}) })
+  }
+  return out.sort((x, y) => x.index - y.index)
 }
 
 const HIGHLIGHT_MARGIN = 256
 
 function message(e: Entry, style: Style, width: number, w: Measure): string {
   if (e.kind === 'end') return style.fg('dim', cut(e.text, width, w))
-  const text = cut(e.kind === 'tool' ? `→ ${e.text}` : e.text, width, w)
-  if (e.kind !== 'line') return text
+  if (e.kind === 'handback') {
+    const text = cut(`handback: ${e.text}`, width, w)
+    return text.startsWith('handback:') ? style.bold(style.fg('handback', 'handback:')) + text.slice(9) : text
+  }
+  if (e.kind === 'tool') {
+    const text = cut(e.text, width, w)
+    const name = /^[A-Za-z_][\w-]*/.exec(e.text)?.[0]
+    if (!name || !text.startsWith(name) || (text.length > name.length && text[name.length] === '…')) return text
+    const tone = TOOL_TONE[name.toLowerCase()]
+    return style.bold(tone ? style.fg(tone, name) : name) + text.slice(name.length)
+  }
+  const text = cut(e.text, width, w)
   // Spans come from the uncut text, so `errorHandlerFactory` cut to `error…` stays plain; a word span
   // that crosses the cut is dropped, a URL span is clipped and stays underlined. Only the shown part
   // plus a margin is read, never a whole long line.
   const kept = text !== e.text && text.endsWith('…') ? text.length - 1 : text.length
-  const spans = highlights(e.text.slice(0, kept + HIGHLIGHT_MARGIN))
+  const spans = lineSpans(e.text.slice(0, kept + HIGHLIGHT_MARGIN), e.lang)
     .filter((h) => h.index < kept && (h.mark === 'url' || h.index + h.length <= kept))
     .map((h) => ({ ...h, length: Math.min(h.length, kept - h.index) }))
   let out = ''
@@ -308,16 +360,17 @@ function titleRow(view: View, width: number, style: Style, w: Measure): string {
   let used = w(name)
   const room = width
   for (const s of view.sources) {
-    const item = `● ${s.title}`
-    if (used + 1 + w(item) > room) {
+    // Sources sit two spaces apart, in their kind's colour and shade.
+    const item = s.title
+    if (used + 2 + w(item) > room) {
       if (used + 2 <= room) {
         left += ' ' + style.fg('dim', '…')
         used += 2
       }
       break
     }
-    left += ' ' + style.source(s.color, item)
-    used += 1 + w(item)
+    left += '  ' + style.source(s.color, item)
+    used += 2 + w(item)
   }
   return left
 }
@@ -359,17 +412,21 @@ export function ticker(view: View): string {
   if (!last) return view.sources.length ? 'rearview' : 'rearview: No background tasks.'
   const count = (l: Level) => view.entries.filter((e) => e.kind === 'line' && levelOf(e.text)?.level === l).length
   const errs = [count('err') && `${count('err')} ERR`, count('crt') && `${count('crt')} CRT`].filter(Boolean).join(' ')
-  const text = last.kind === 'tool' ? `→ ${last.text}` : last.text
+  const text = last.kind === 'handback' ? `handback: ${last.text}` : last.text
   return `rearview ${clock(last.at)} ${last.tag} ${text}${errs ? ` · ${errs}` : ''}`
 }
 
 // A Style that marks each tone and source with its own SGR code, and the parser that turns a marked
 // line back into runs, for a host that draws styled text runs (Claude Code's Text).
-const TONE_SGR: Record<Tone, number> = { dbg: 90, inf: 32, wrn: 33, err: 31, crt: 41, dim: 2, text: 37 }
+// The new tones take SGR numbers no terminal draws (60-72): only runs() reads these lines.
+const TONE_SGR: Record<Tone, number> = {
+  dbg: 90, inf: 32, wrn: 33, err: 31, crt: 41, dim: 2, text: 37,
+  handback: 60, read: 61, edit: 62, bash: 63, web: 64, kw: 65, str: 66, num: 67, type: 68, comment: 69, add: 70, del: 71,
+}
 const SGR_TONE = new Map(Object.entries(TONE_SGR).map(([k, v]) => [v, k as Tone]))
 export const markStyle: Style = {
   fg: (tone, s) => `\x1b[${TONE_SGR[tone]}m${s}\x1b[0m`,
-  source: (color, s) => `\x1b[38;5;${color % SOURCE_COLORS}m${s}\x1b[0m`,
+  source: (color, s) => `\x1b[38;5;${color}m${s}\x1b[0m`,
   bold: (s) => `\x1b[1m${s}\x1b[0m`,
   underline: (s) => `\x1b[4m${s}\x1b[0m`,
 }

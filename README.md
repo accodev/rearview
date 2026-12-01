@@ -16,14 +16,16 @@ rearview streams the output of every background shell and subagent of your sessi
 The stream is one merged log, in the order rearview read the lines. Each row has three columns:
 
 - The time rearview first read the line, `14:32:07.009`. Output files carry no times of their own.
-- The source tag, one colour per source: `dev` for `npm run dev`, `test` for `npm test`, the agent type (`Explore`) for a subagent.
-- The line. A level word in it takes a colour, and only that word: `DBG` dim, `INF` green, `WRN` yellow, `ERR` red, `CRT` inverse red. rearview finds `DEBUG`, `INFO`, `WARN`, `WARNING`, `ERROR`, `CRIT`, `CRITICAL` and `FATAL` too. A bare word counts only in capitals, so `No error found` stays plain; a marked one counts in any case: `[warn]`, `level=error`, or `error:` at the start of the line.
+- The source tag: `dev` for `npm run dev`, `test` for `npm test`, the agent type (`Explore`) for a subagent. Its colour is its kind's (background shell, foreground Bash call, subagent, handback) from your theme; tasks of one kind take plain, bold, then dim.
+- The line. A level word in it takes your theme's colour, and only that word: `DBG` dim, `INF` success, `WRN` warning, `ERR` error, `CRT` inverse error. rearview finds `DEBUG`, `INFO`, `WARN`, `WARNING`, `ERROR`, `CRIT`, `CRITICAL` and `FATAL` too. A bare word counts only in capitals, so `No error found` stays plain; a marked one counts in any case: `[warn]`, `level=error`, or `error:` at the start of the line.
 
 Other words light up too, only the word: `error`, `failed`, `failure`, `FAILURE`, `FAIL`, `FAILED`, `ERR!`, `✗`, a word ending in `Error` (`AssertionError`) and `TS2322`-style codes red; `warn`, `warning`, `deprecated` yellow; `✓`, `PASS`, `passed`, `ready`, `success`, `succeeded`, `SUCCESS`, `SUCCESSFUL` green; durations such as `84ms` or `1.2s` dim; URLs underlined. The red, yellow and green words are bold. A match is a whole word outside paths and flags: `errorHandler`, `src/utils/warn.ts`, `--fail-on-warn` and `1920×1080` stay plain; `3 passed/1 failed` marks both words.
 
 A foreground Bash call shows too. In Claude Code it logs its last 20 lines and its end row once it ends, since the mod API sends no live output of a foreground call; the end row then names no age. In Pi it streams live like any tool call.
 
-A subagent's rows are its tool calls only, such as `→ Read src/auth/token.ts`. Its prose stays out. A task's end is one dim row: `── npm run build exited 1 after 6s ──`, with the exit code only when it is not 0, else `done`, `failed` or `killed`.
+A subagent's rows are its tool calls only, such as `Read src/auth/token.ts`, the tool name bold in its colour. Its prose stays out; its final report gets one row, `handback: <first line>`.
+
+Code lines take syntax colours: keywords, strings, numbers, type names, comments, and `+`/`-` in a diff. The language comes from the command (`cat src/a.ts`, `git diff`) or the line's shape (a Python traceback, a C# stack frame, a Go panic, JSON, SQL). TS/JS, Python, C#, Go, Rust, Java, SQL, JSON and shell. Other lines get the highlight words only. A task's end is one dim row: `── npm run build exited 1 after 6s ──`, with the exit code only when it is not 0, else `done`, `failed` or `killed`.
 
 A dim dashed rule (`╌`) runs across the full width above the title row. The title row says `rearview` and lists the sources in their colours. A source stays in the list 30 seconds after its task ends.
 

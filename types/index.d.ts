@@ -1,6 +1,9 @@
 // The $.state contract of rearview: what the stream draws from. A hot reload keeps $.state and drops
 // module variables, so each task's file offset and the log live here.
 
+/** A code language, as `Lang` in claude/syntax.ts. */
+export type RearviewLang = 'ts' | 'py' | 'cs' | 'go' | 'rust' | 'java' | 'sql' | 'json' | 'sh' | 'diff'
+
 export type RearviewStatus = 'running' | 'done' | 'failed' | 'killed'
 
 export type RearviewTask = {
@@ -12,8 +15,10 @@ export type RearviewTask = {
   tag: string
   /** The shell's command (its task ID when unknown), or the subagent's description. */
   label: string
-  /** The source's colour slot, 0 to 9. */
+  /** The source's kind and shade: kind index * 3 + shade (bg, fg, agent, handback; plain, bold, dim). */
   color: number
+  /** The language the command prints, when it names one: `cat a.ts`, `git diff`. */
+  lang?: RearviewLang
   startedAt: number
   status: RearviewStatus
   /** When it finished; it leaves the legend 30 s later. */
@@ -41,8 +46,10 @@ export type RearviewEntry = {
   /** The source's tag and colour slot. */
   tag: string
   color: number
-  kind: 'line' | 'tool' | 'end'
+  kind: 'line' | 'tool' | 'end' | 'handback'
   text: string
+  /** The source's language, for a line. */
+  lang?: RearviewLang
 }
 
 declare module 'claude-code' {

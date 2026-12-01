@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import fc from 'fast-check'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { cleanLine, parseNotification, parseStart } from '../claude/parse.ts'
-import { BUFFER, cells, graphemes, highlights, levelOf, markStyle, runs, sourceTag, streamLines, ticker, type Entry, type Style, type View } from '../claude/stream.ts'
-import { emptyStream, finishCall, prune, startCall, subagentTools, updateCall, view } from './panel.ts'
+import { codeSpans, langOfCommand, langOfLine } from '../claude/syntax.ts'
+import { BUFFER, cells, colorOf, kindOf, nextColor, shadeOf, graphemes, highlights, levelOf, markStyle, runs, sourceTag, streamLines, ticker, type Entry, type Style, type View } from '../claude/stream.ts'
+import { emptyStream, finishCall, subagentReport, prune, startCall, subagentTools, updateCall, view } from './panel.ts'
 import rearview, { readSettings } from './index.ts'
 
 const plain: Style = { fg: (_t, s) => s, source: (_c, s) => s, bold: (s) => s }
@@ -21,7 +22,7 @@ test('a tool call streams only its new lines, then its end row with the exit cod
   assert.equal(updateCall(s, 't1', text('a\nINF b\n\x1b[32mc\x1b[0m\n 50%\r100%\nd\n'), 1_000), false)
   assert.equal(finishCall(s, 't1', text('a\nINF b\nc\n 50%\r100%\nd\ne\n\nCommand exited with code 2'), true, 6_400), true)
   assert.deepEqual(bodies(streamLines(view(s), 60, plain, { rows: 10 })), ['dev a', 'dev INF b', 'dev c', 'dev 100%', 'dev d', 'dev e', 'dev ── npm run dev exited 2 after 6s ──'])
-  assert.match(streamLines(view(s), 60, plain)[1]!, /^rearview ● npm run dev$/)
+  assert.match(streamLines(view(s), 60, plain)[1]!, /^rearview  npm run dev$/)
   assert.equal(prune(s, 36_399), false)
   assert.equal(prune(s, 36_400), true)
   assert.deepEqual(streamLines(view(s), 60, plain), ['╌'.repeat(60), 'rearview', 'No background tasks.'])
@@ -82,14 +83,14 @@ const sub = (rs: { agent: string; task: string; status: string; exitCode?: numbe
   ] })) },
 })
 
-test('a subagent streams its tool calls only, with an arrow, then its end row', () => {
+test('a subagent streams its tool calls only, then its end row', () => {
   const s = emptyStream()
   startCall(s, 'c1', 'subagent', {}, 0)
   updateCall(s, 'c1', sub([{ agent: 'scout', task: 'find auth code\nmore', status: 'running', tools: ['read'] }]), 1_000)
   updateCall(s, 'c1', sub([{ agent: 'scout', task: 'find auth code', status: 'running', tools: ['read', 'grep'] }]), 2_000)
   assert.equal(s.tasks.has('c1'), false)
   updateCall(s, 'c1', sub([{ agent: 'scout', task: 'find auth code', status: 'failed', exitCode: 2, tools: ['read', 'grep'] }]), 3_000)
-  assert.deepEqual(bodies(streamLines(view(s), 60, plain)), ['scout → read src/x.ts', 'scout → grep src/x.ts', 'scout ── find auth code exited 2 after 3s ──'])
+  assert.deepEqual(bodies(streamLines(view(s), 60, plain)), ['scout read src/x.ts', 'scout grep src/x.ts', 'scout ── find auth code exited 2 after 3s ──'])
   assert.deepEqual(subagentTools(undefined), [])
 })
 
@@ -103,7 +104,7 @@ test('parallel pending subagents, an aborted one, and a chain that grows', () =>
   updateCall(s, 'k1', sub([{ agent: 'a', task: 'one', status: 'completed', exitCode: 0 }, { agent: 'b', task: 'two', status: 'running', tools: ['grep'] }]), 2_000)
   finishCall(s, 'k1', sub([{ agent: 'a', task: 'one', status: 'completed', exitCode: 0 }, { agent: 'b', task: 'two', status: 'completed', exitCode: 0, tools: ['grep'] }]), false, 3_000)
   const rows = bodies(streamLines(view(s), 60, plain, { rows: 10 }))
-  assert.deepEqual(rows, ['b ── y killed after 1s ──', 'a ── one done after 1s ──', 'b → grep src/x.ts', 'b ── two done after 1s ──'])
+  assert.deepEqual(rows, ['b ── y killed after 1s ──', 'a handback: Looking around.', 'a ── one done after 1s ──', 'b grep src/x.ts', 'b handback: Looking around.', 'b ── two done after 1s ──'])
 })
 
 test('the stream shows the newest rows, keeps BUFFER entries, and colours only the level word', () => {
@@ -341,4 +342,93 @@ test('parseNotification reads every notification in a message', () => {
     const text = notes.map((n) => `<task-notification>\n<task-id>${n.id}</task-id>\n<status>${n.status}</status>\n</task-notification>`).join('\nsome text\n')
     assert.deepEqual(parseNotification(text).map((n) => n.id), notes.map((n) => n.id))
   }))
+})
+
+// A row past its dim time.
+const untimed = (row: string) => row.replace(/^<dim>[^<]*<\/> /, '')
+const SRC = [{ key: 'k', tag: 'x', title: 'x', color: 0 }]
+const tones = (line: string, lang: Parameters<typeof codeSpans>[1]) => codeSpans(line, lang).map((c) => [line.slice(c.index, c.index + c.length), c.tone])
+
+test('a tool call is fg, a subagent agent; tasks of one kind cycle plain, bold, dim', () => {
+  const s = emptyStream()
+  for (const id of ['a', 'b', 'c', 'd']) startCall(s, id, 'bash', { command: `echo ${id}` }, 0)
+  assert.deepEqual([...s.tasks.values()].map((t) => [kindOf(t.color), shadeOf(t.color)]), [['fg', 0], ['fg', 1], ['fg', 2], ['fg', 0]])
+  startCall(s, 'c1', 'subagent', {}, 0)
+  updateCall(s, 'c1', sub([{ agent: 'scout', task: 'x', status: 'running' }]), 0)
+  assert.equal(kindOf(s.tasks.get('c1#0')!.color), 'agent')
+  // A freed shade is taken first.
+  assert.equal(nextColor([{ color: colorOf('bg', 0) }, { color: colorOf('bg', 2) }], 'bg'), colorOf('bg', 1))
+})
+
+test('a tool name takes its tone and bold; no arrow', () => {
+  const tag: Style = { fg: (t, x) => `<${t}>${x}</>`, source: (_c, x) => x, bold: (x) => `*${x}*` }
+  const row = (text: string) => untimed(streamLines({ sources: SRC, entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'tool', text }] }, 80, tag)[2]!)
+  assert.equal(row('read src/a.ts'), 'x *<read>read</>* src/a.ts')
+  assert.equal(row('Edit src/a.ts'), 'x *<edit>Edit</>* src/a.ts')
+  assert.equal(row('Bash npm test'), 'x *<bash>Bash</>* npm test')
+  assert.equal(row('WebFetch https://x.dev'), 'x *<web>WebFetch</>* https://x.dev')
+  assert.equal(row('custom arg'), 'x *custom* arg')
+})
+
+test("a subagent's final report gets a handback row before its end row", () => {
+  const s = emptyStream()
+  startCall(s, 'h1', 'subagent', {}, 0)
+  const done = { details: { results: [{ agent: 'scout', task: 'find', status: 'completed', exitCode: 0, messages: [
+    { role: 'assistant', content: [{ type: 'toolCall', name: 'read', arguments: { path: 'a.ts' } }] },
+    { role: 'assistant', content: [{ type: 'text', text: '\nAuth lives in src/auth.ts.\nDetails.' }] },
+  ] }] } }
+  finishCall(s, 'h1', done, false, 1_000)
+  const tag: Style = { fg: (t, x) => `<${t}>${x}</>`, source: (_c, x) => x, bold: (x) => `*${x}*` }
+  assert.deepEqual(streamLines(view(s), 80, tag).slice(3, 4).map(untimed), ['scout *<handback>handback:</>* Auth lives in src/auth.ts.'])
+  assert.equal(subagentReport([]), '')
+})
+
+test('a bash cat of a file colours its lines as that language', () => {
+  const s = emptyStream()
+  startCall(s, 'c', 'bash', { command: 'cat src/a.py' }, 0)
+  updateCall(s, 'c', text('def f(): # note\n'), 50)
+  finishCall(s, 'c', text('def f(): # note\n'), false, 100)
+  const tag: Style = { fg: (t, x) => `<${t}>${x}</>`, source: (_c, x) => x, bold: (x) => `*${x}*` }
+  assert.equal(untimed(streamLines(view(s), 80, tag)[2]!), 'cat *<kw>def</>* f(): <comment># note</>')
+})
+
+test('syntax: languages, detection and diff lines', () => {
+  assert.equal(langOfCommand('cat -n src/a.ts'), 'ts')
+  assert.equal(langOfCommand('head -n 20 main.go'), 'go')
+  assert.equal(langOfCommand('git diff HEAD~1'), 'diff')
+  assert.equal(langOfCommand('ls src'), undefined)
+  assert.equal(langOfLine('  File "app.py", line 3, in main'), 'py')
+  assert.equal(langOfLine('   at Shop.Cart.Add(Item i) in /src/Cart.cs:line 42'), 'cs')
+  assert.equal(langOfLine('goroutine 1 [running]:'), 'go')
+  assert.equal(langOfLine('{"a": 1}'), 'json')
+  assert.equal(langOfLine('SELECT id FROM users'), 'sql')
+  assert.equal(langOfLine('INF listening'), undefined)
+  assert.deepEqual(tones('const s: Cart = "x" // why', 'ts'), [['const', 'kw'], ['Cart', 'type'], ['"x"', 'str'], ['// why', 'comment']])
+  assert.deepEqual(tones('x = 1 # c', 'sql'), [['1', 'num']])
+  assert.deepEqual(tones('+let a = 1', 'diff'), [['+', 'add'], ['let', 'kw'], ['1', 'num']])
+  assert.deepEqual(tones('-old', 'diff'), [['-', 'del']])
+  assert.deepEqual(tones('--- a/x', 'diff'), [])
+  assert.deepEqual(tones('{"n": 12, "t": true}', 'json'), [['"n"', 'str'], ['12', 'num'], ['"t"', 'str']])
+})
+
+test('a highlight word wins over a syntax span', () => {
+  const tag: Style = { fg: (t, x) => `<${t}>${x}</>`, source: (_c, x) => x, bold: (x) => x }
+  const v: View = { sources: SRC, entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: '"an error here"', lang: 'ts' }] }
+  assert.equal(untimed(streamLines(v, 80, tag)[2]!), 'x <str>"an </><err>error</><str> here"</>')
+})
+
+test('syntax spans never break the cut', () => {
+  fc.assert(fc.property(fc.string({ maxLength: 120 }), fc.integer({ min: 16, max: 60 }), fc.constantFrom('ts', 'py', 'json', 'diff', 'sql' as const), (line, width, lang) => {
+    const v: View = { sources: SRC, entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: cleanLine(line) || 'x', lang }] }
+    for (const row of streamLines(v, width, markStyle)) assert.ok(visibleWidth(row) <= width)
+  }))
+})
+
+test('a long code line is coloured fast', () => {
+  const line = 'const x = "a\\"b" + 0x1F // '.repeat(400).slice(0, 6000)
+  const v: View = { sources: SRC, entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: line, lang: 'ts' }] }
+  const t0 = performance.now()
+  streamLines(v, 3000, plain)
+  codeSpans('"'.repeat(6000), 'ts')
+  assert.ok(performance.now() - t0 < 50, `${performance.now() - t0} ms`)
 })

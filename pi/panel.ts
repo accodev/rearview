@@ -1,7 +1,8 @@
 // The Pi stream's sources: one per tool call, and one per subagent that a "subagent" tool streams
 // (the Pi example extension's details: { results: [{ agent, task, status, messages }] }). No Pi host needed here.
 import { cleanLine, firstLine, toolLine } from '../claude/parse.ts'
-import { endText, entry, lineEntries, nextColor, push, sourceTag, type Entry, type View } from '../claude/stream.ts'
+import type { Lang } from '../claude/syntax.ts'
+import { endText, entry, langOf, lineEntries, nextColor, push, sourceTag, type Entry, type View } from '../claude/stream.ts'
 
 export const LINGER_MS = 30_000
 
@@ -12,6 +13,7 @@ export type PiTask = {
   tag: string
   title: string
   color: number
+  lang?: Lang
   status: Status
   startedAt: number
   endedAt?: number
@@ -39,8 +41,9 @@ export function startCall(s: Stream, id: string, tool: string, args: unknown, no
   const a = argsOf(args)
   const command = tool === 'bash' && typeof a?.command === 'string' ? firstLine(a.command) : undefined
   const title = command ?? toolLine(tool, a)
+  const lang = command ? langOf(command) : undefined
   s.tasks.set(id, {
-    key: id, call: id, tag: command ? sourceTag(command) : tool, title, color: nextColor([...s.tasks.values()]),
+    key: id, call: id, tag: command ? sourceTag(command) : tool, title, color: nextColor([...s.tasks.values()], 'fg'), ...(lang ? { lang } : {}),
     status: 'running', startedAt: now, logged: 0, partial: '', streams: false, tools: 0,
   })
 }
@@ -70,6 +73,18 @@ export function subagentTools(messages: unknown): string[] {
     }
   }
   return out
+}
+
+// A subagent's final report: its last assistant message's text.
+export function subagentReport(messages: unknown): string {
+  const list = Array.isArray(messages) ? messages : []
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i]
+    if (!m || m.role !== 'assistant' || !Array.isArray(m.content)) continue
+    const text = m.content.map((p: { type?: unknown; text?: unknown } | null) => (p && p.type === 'text' && typeof p.text === 'string' ? p.text : '')).join('\n')
+    if (text.trim() !== '') return firstLine(text)
+  }
+  return ''
 }
 
 // Pi's bash result holds the whole output from its first line, cut to its last 2,000 lines or 50 KB;
@@ -117,7 +132,7 @@ export function updateCall(s: Stream, id: string, result: unknown, now: number):
     if (!t) {
       t = {
         key, call: id, tag: typeof r.agent === 'string' && r.agent !== '' ? r.agent : 'subagent',
-        title: typeof r.task === 'string' ? firstLine(r.task) : '', color: nextColor([...s.tasks.values()]),
+        title: typeof r.task === 'string' ? firstLine(r.task) : '', color: nextColor([...s.tasks.values()], 'agent'),
         status: 'running', startedAt: call?.startedAt ?? now, logged: 0, partial: '', streams: false, tools: 0,
       }
       s.tasks.set(key, t)
@@ -127,6 +142,10 @@ export function updateCall(s: Stream, id: string, result: unknown, now: number):
     out.push(...tools.slice(t.tools).map((text) => entry(t!, 'tool', text, now)))
     t.tools = Math.max(t.tools, tools.length)
     const status = SUB_STATUS[String(r.status)] ?? 'running'
+    if (t.status === 'running' && status === 'done') {
+      const report = subagentReport(r.messages)
+      if (report) out.push(entry(t, 'handback', report, now))
+    }
     if (t.status === 'running' && status !== 'running') out.push(...end(s, t, status, now, typeof r.exitCode === 'number' ? r.exitCode : undefined))
   })
   return add(s, out) || changed

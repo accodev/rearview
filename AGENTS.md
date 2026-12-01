@@ -13,7 +13,10 @@ rearview does the same in every agent it supports: Claude Code (`claude/`) and P
 | stream | rearview's one merged log of every task, in the order rearview read the lines, with a title row over the newest `rows` rows |
 | band | where the stream draws: the `AbovePrompt` band in Claude Code, the `aboveEditor` widget in Pi |
 | task | one background shell or subagent (Claude Code), or one tool call or one subagent of a `subagent` tool call (Pi) |
-| source | a task as the stream shows it: a short tag (`dev` for `npm run dev`, the agent type) in one colour |
+| source | a task as the stream shows it: a short tag (`dev` for `npm run dev`, the agent type) in its kind's colour and shade |
+| kind | what a source is: `bg` background shell, `fg` foreground Bash call (every Pi tool call), `agent` subagent, `handback` a report with no source; it picks the hue, and tasks of one kind cycle shades plain, bold, dim |
+| handback | a subagent's final report, one row `handback: <first line>` |
+| syntax | colours of a code line (`claude/syntax.ts`): keyword, string, number, type, comment, diff `+`/`-`; the language comes from the source's command or the line's shape |
 | level | a level word in a line (`DBG`, `INF`, `WRN`, `ERR`, `CRT` and their long forms); only that word takes the level's colour |
 | highlight | a word in a line's message that takes a colour, never the whole line: `error`, `failed`, `✗`, `AssertionError`, `TS2322` red; `warn`, `deprecated` yellow; `✓`, `PASS`, `passed`, `ready` green; durations (`84ms`, `1.2s`) dim; URLs underlined. Whole words only. `highlights` in `claude/stream.ts` serves both hosts |
 | start line | the tool result text that names a background shell's ID and output file |
@@ -38,12 +41,13 @@ Run `claude plugin validate .` before `npm ci`, or on a copy without `node_modul
 - `claude/stream.ts` draws the stream as lines with SGR codes, finds levels and source tags, and keeps the 200-row buffer. The Claude Code mod draws its lines through `markStyle` and `runs`, which turn each line into `Text` runs; the Pi extension and `scripts/screenshots.ts` draw them with their own `Style`. `/rearview` turns the stream on and off in both hosts; it is off by default.
 - Claude Code draws the stream in the `AbovePrompt` band. The band is shared with other mods: the `AbovePromptList` hook moves rearview's row last and leaves the others' rows and order unchanged. A survey in the band wins: the hook passes. Collapsed, the newest line goes to `$.ui.status`; expanded or off, the status is cleared.
 - Host differences: Claude Code logs a foreground Bash call's output when the command ends (the mod API sends no live output of it); Pi streams it live. Pi has no band to collapse, so no ticker. Pi measures widths with pi-tui's `visibleWidth`, Claude Code with `cells` in `claude/stream.ts`. The mockups' `‖ paused` and `● follow` states are not built: Claude Code's band does report `scroll.offset`, but rearview never draws more than `maxRows` rows, so its row never scrolls; Pi's widget does not scroll.
-- Source colours: terminal slots 6, 5, 4, 14, 13, 12, 10, 11, 3, 2 in Claude Code (theme keys elsewhere), Pi theme tokens in `pi/index.ts`. Red stays for errors.
+- Source colours: the kind's key, `bg` bashBorder, `fg` ide, `agent` planMode, `handback` claude, in Claude Code; Pi tokens `bg` bashMode, `fg` toolTitle, `agent` accent, `handback` customMessageLabel. Tool names: Read/Grep/Glob suggestion (Pi mdLink), Edit/Write merged (syntaxFunction), Bash bashBorder (bashMode), WebFetch autoAccept (thinkingHigh). Levels: inactive, success, warning, error, error inverse (Pi dim, success, warning, error). Syntax: keyword autoAccept bold, string planMode, number claude, type suggestion, comment inactive, diff success/error (Pi syntax* and toolDiff* tokens). Red stays for errors.
+- Handback: Claude Code reads the Agent tool's result from the transcript; an async agent's result is its launch message, and the mod API gives no later report, so it gets none. Pi reads the subagent tool's last assistant text.
 - `claude/parse.ts` holds the start line and notification parsers, `cleanLine`, `readPlan` and `toolLine`. Both formats are undocumented and change without notice: keep them there, with tests in `tests/parse.test.ts` and property tests in `pi/tests.ts`.
 - Do not hook `tool.call` or `tool.run` on Bash. A hook that may match a tool turns off its move to the background, which breaks `run_in_background` and Ctrl+B.
 - Register each event once, or each time with its own matcher. A second `on` of the same event without one throws.
 - No `import()`, `require`, Node or DOM. Use `$.fs`, `$.session`, `$.agent` and `$.clock`.
-- Colors come from `ansi256(n)` with n below 16 on the terminal, or theme keys elsewhere. Never hex.
+- Colors come from theme keys on every surface, the terminal too, so the stream follows the person's theme. Never hex or `ansi256`.
 
 ## Pi
 

@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { cleanLine, parseNotification, parseStart, readPlan, toolLine, FIRST_READ, READ_MAX } from '../claude/parse.ts'
 import { endText, highlights, lineEntries, levelOf, sourceTag } from '../claude/stream.ts'
+import { codeSpans, langOfCommand, langOfLine } from '../claude/syntax.ts'
 
 const START = 'Command running in background with ID: btlb50s1a. Output is being written to: /tmp/claude-1001/-home-me-code/0f1e/tasks/btlb50s1a.output'
 
@@ -146,4 +147,24 @@ test('words inside a URL or a path of counts stay plain; the URL keeps its mark'
   expect(marks('https://x.io/a?status=error')).toEqual([['https://x.io/a?status=error', 'url']])
   expect(marks('GET /api/v1/jobs/123/failed')).toEqual([])
   expect(marks('3 passed/1 failed')).toEqual([['passed', 'inf'], ['failed', 'err']])
+})
+
+test('syntax: a language from the command or the line shape, spans per tone', () => {
+  expect(langOfCommand('bat --plain src/Cart.cs')).toBe('cs')
+  expect(langOfCommand('git show HEAD')).toBe('diff')
+  expect(langOfLine('panic: runtime error')).toBe('go')
+  expect(langOfLine('WITH x AS (SELECT 1)')).toBe('sql')
+  expect(langOfLine('plain output')).toBeUndefined()
+  const spans = (line: string, lang: Parameters<typeof codeSpans>[1]) => codeSpans(line, lang).map((c) => `${c.tone}:${line.slice(c.index, c.index + c.length)}`)
+  expect(spans('fn main() { let n = 3; }', 'rust')).toEqual(['kw:fn', 'kw:let', 'num:3'])
+  expect(spans('echo "$HOME" # c', 'sh')).toEqual(['str:"$HOME"', 'comment:# c'])
+  expect(spans('-  return Foo.bar', 'diff')).toEqual(['del:-', 'kw:return', 'type:Foo'])
+})
+
+test('a long code line is scanned fast', () => {
+  const line = 'let s = "a\\"b" + 0x1F; '.repeat(300)
+  const t0 = performance.now()
+  codeSpans(line, 'ts')
+  codeSpans("'".repeat(6000), 'py')
+  expect(performance.now() - t0).toBeLessThan(50)
 })

@@ -12,7 +12,8 @@
     "pi/index.ts",
     "pi/panel.ts",
     "claude/parse.ts",
-    "claude/stream.ts"
+    "claude/stream.ts",
+    "claude/syntax.ts"
   ],
   "pi": {
     "extensions": [
