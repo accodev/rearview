@@ -132,3 +132,11 @@ test('words in paths, flags and numbers stay plain; level words draw alike', () 
   expect(highlights('WARN first WARN second').map((h) => h.bold === true)).toEqual([false])
   expect(marks('ok: error.')).toEqual([['error', 'err']])
 })
+
+test('a slash joins counts and results, never path parts; Maven and Gradle results mark', () => {
+  expect(marks('3 passed/1 failed')).toEqual([['passed', 'inf'], ['failed', 'err']])
+  expect(marks('passed/failed')).toEqual([['passed', 'inf'], ['failed', 'err']])
+  for (const l of ['src/utils/warn.ts', 'src/error/x', 'a/failed', 'error/a']) expect(marks(l)).toEqual([])
+  expect(marks('[INFO] BUILD FAILURE')).toEqual([['INFO', 'inf'], ['FAILURE', 'err']])
+  expect(marks('BUILD SUCCESSFUL in 4s')).toEqual([['SUCCESSFUL', 'inf'], ['4s', 'dim']])
+})

@@ -147,19 +147,33 @@ export type Highlight = { index: number; length: number; mark: Mark; bold?: bool
 // either side, so `errorHandler`, `warnings` and `unready` stay plain; `AssertionError` is one word
 // ending in Error and matches whole.
 // Inside a path or a flag a word names a file or an option (`src/utils/warn.ts`, `--fail-on-warn`,
-// `ready-check`), so a `/`, `.` or `-` before it, or a `-` or a `/`/`.` plus a word character after
-// it, keeps it plain. A symbol needs no letter or digit beside it: `1920×1080` stays plain.
-const W = '(?<![A-Za-z0-9_/.-])'
-const E = '(?![A-Za-z0-9_-]|[./][A-Za-z0-9_])'
+// `ready-check`), so a `.` or `-` before it, or a `-` or a `.` plus a word character after it, keeps
+// it plain. A `/` beside it keeps it plain too unless the other side is a count or another highlight
+// word (`3 passed/1 failed`); `slashOk` checks that. A symbol needs no letter or digit beside it:
+// `1920×1080` stays plain.
+const W = '(?<![A-Za-z0-9_.-])'
+const E = '(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])'
 const S = (chars: string) => `(?<![A-Za-z0-9])[${chars}](?![A-Za-z0-9])`
 const HIGHLIGHTS: [RegExp, Mark][] = [
-  [new RegExp(`${W}(?:error|Error|failed|FAIL|FAILED|failure|[A-Za-z0-9_]*Error|TS\\d{4})${E}|${W}ERR!|${S('✗×')}`, 'g'), 'err'],
+  [new RegExp(`${W}(?:error|Error|failed|FAIL|FAILED|failure|FAILURE|[A-Za-z0-9_]*Error|TS\\d{4})${E}|${W}ERR!|${S('✗×')}`, 'g'), 'err'],
   [new RegExp(`${W}(?:warn|warning|WARN|deprecated)${E}`, 'g'), 'wrn'],
-  [new RegExp(`${W}(?:PASS|passed|ready|success|succeeded|SUCCESS)${E}|${S('✓')}`, 'g'), 'inf'],
+  [new RegExp(`${W}(?:PASS|passed|ready|success|succeeded|SUCCESS|SUCCESSFUL)${E}|${S('✓')}`, 'g'), 'inf'],
   // Not the tail of a version: `v1.0.6s` has a dot before `6s`.
   [new RegExp(`(?<![A-Za-z0-9_.])\\d+(?:\\.\\d+)?\\s?m?s${E}`, 'g'), 'dim'],
   [/https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]/g, 'url'],
 ]
+
+const WORD_MARKS = new Set<Mark>(['err', 'wrn', 'inf'])
+const isWord = (token: string) => HIGHLIGHTS.slice(0, 3).some(([re]) => [...token.matchAll(re)].some((m) => m[0] === token))
+
+// The run of non-space, non-`/` characters on one side of a `/` next to a match is a count or a
+// highlight word: then the `/` joins two results, not the parts of a path.
+function slashOk(line: string, a: number, b: number): boolean {
+  const side = (token: string) => /^\d+$/.test(token) || isWord(token)
+  if (line[a - 1] === '/' && !side(/[^\s/]*$/.exec(line.slice(0, a - 1))![0])) return false
+  if (line[b] === '/' && !side(/^[^\s/]*/.exec(line.slice(b + 1))![0])) return false
+  return true
+}
 
 // The spans of a line to mark, sorted and never overlapping: the level word first, then each rule in
 // order; a span that overlaps one already taken is dropped.
@@ -169,10 +183,11 @@ export function highlights(line: string): Highlight[] {
   if (lv) out.push({ index: lv.index, length: lv.length, mark: lv.level })
   for (const [re, mark] of HIGHLIGHTS) {
     for (const m of line.matchAll(re)) {
-      // A bare level word is levelOf's: a second `WARN` draws as the first, not bold.
+      // A bare level word is levelOf's, which marks only the first: a second `WARN` draws plain.
       if (BARE_WORD.test(m[0])) continue
       const a = m.index
       const b = a + m[0].length
+      if (WORD_MARKS.has(mark) && !slashOk(line, a, b)) continue
       if (b > a && !out.some((h) => a < h.index + h.length && h.index < b)) out.push({ index: a, length: b - a, mark, ...(mark === 'err' || mark === 'wrn' || mark === 'inf' ? { bold: true } : {}) })
     }
   }
@@ -208,10 +223,13 @@ function message(e: Entry, style: Style, width: number, w: Measure): string {
   if (e.kind === 'end') return style.fg('dim', cut(e.text, width, w))
   const text = cut(e.kind === 'tool' ? `→ ${e.text}` : e.text, width, w)
   if (e.kind !== 'line') return text
-  // Spans come from the uncut text, so `errorHandlerFactory` cut to `error…` stays plain; a span
-  // that crosses the cut is dropped. Only the shown part plus a margin is read, never a whole long line.
+  // Spans come from the uncut text, so `errorHandlerFactory` cut to `error…` stays plain; a word span
+  // that crosses the cut is dropped, a URL span is clipped and stays underlined. Only the shown part
+  // plus a margin is read, never a whole long line.
   const kept = text !== e.text && text.endsWith('…') ? text.length - 1 : text.length
-  const spans = highlights(e.text.slice(0, kept + HIGHLIGHT_MARGIN)).filter((h) => h.index + h.length <= kept)
+  const spans = highlights(e.text.slice(0, kept + HIGHLIGHT_MARGIN))
+    .filter((h) => h.index < kept && (h.mark === 'url' || h.index + h.length <= kept))
+    .map((h) => ({ ...h, length: Math.min(h.length, kept - h.index) }))
   let out = ''
   let at = 0
   for (const h of spans) {

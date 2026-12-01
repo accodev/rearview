@@ -193,6 +193,13 @@ test('a highlight is taken from the uncut line: a word cut short stays plain', (
   assert.ok(Date.now() - t0 < 500)
 })
 
+test('a URL cut at the band edge stays underlined up to the cut', () => {
+  const v: View = { sources: [{ key: 'k', tag: 'x', title: 'x', color: 0 }], entries: [{ at: 0, source: 'k', tag: 'x', color: 0, kind: 'line', text: 'http://localhost:5173/very/long/path' }] }
+  const got = runs(streamLines(v, 20, markStyle)[2]!)
+  assert.deepEqual(got.at(-2), { text: 'http://localhost:', underline: true })
+  assert.deepEqual(got.at(-1), { text: '…' })
+})
+
 test('markStyle lines turn back into runs with their tones and sources', () => {
   assert.deepEqual(runs(markStyle.bold('a') + 'b' + markStyle.fg('crt', 'C') + markStyle.source(4, 'dev')), [
     { text: 'a', bold: true }, { text: 'b' }, { text: 'C', tone: 'crt' }, { text: 'dev', source: 4 },
