@@ -5,7 +5,6 @@
 export type Start = { id: string; path: string }
 export type EndStatus = 'done' | 'failed' | 'killed'
 export type Notification = { id: string; status: EndStatus; path?: string; exit?: number }
-export type Tail = { lines: string[]; partial: string }
 
 // Ranged reads stop at 4 MiB; the first read of a file takes its last 64 KiB.
 export const READ_MAX = 4 * 1024 * 1024
@@ -48,27 +47,8 @@ const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_
 export function cleanLine(raw: string): string {
   const text = raw.replace(ANSI, '').replace(/\r+$/, '').replace(/\t/g, '  ')
   const cr = text.lastIndexOf('\r')
-  // Other control characters would move the terminal's cursor inside the pane.
+  // Other control characters would move the terminal's cursor inside the stream.
   return (cr < 0 ? text : text.slice(cr + 1)).replace(/[\x00-\x08\x0a-\x1f\x7f]/g, '')
-}
-
-export function emptyTail(): Tail {
-  return { lines: [], partial: '' }
-}
-
-// Keeps the last `max` complete lines and the line still being written.
-export function appendTail(tail: Tail, chunk: string, max: number): Tail {
-  if (chunk === '') return tail
-  const parts = (tail.partial + chunk).split('\n')
-  const partial = parts.pop()!
-  const lines = [...tail.lines, ...parts.map(cleanLine)].slice(-Math.max(0, max))
-  return { lines, partial }
-}
-
-// The rows to draw: the complete lines and, when it holds text, the partial one.
-export function tailRows(tail: Tail, max: number): string[] {
-  const last = cleanLine(tail.partial)
-  return (last === '' ? tail.lines : [...tail.lines, last]).slice(-Math.max(0, max))
 }
 
 // The ranges to read for a file grown from `seen` to `size` bytes. A smaller size means it was truncated.

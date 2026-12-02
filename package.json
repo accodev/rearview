@@ -1,7 +1,7 @@
 {
   "name": "@accodev/rearview",
-  "version": "0.2.0",
-  "description": "The last lines of each background shell and subagent, beside the chat, for Claude Code and Pi.",
+  "version": "0.4.0",
+  "description": "One log above the prompt that streams the output of each background shell and subagent, for Claude Code and Pi.",
   "license": "MIT",
   "type": "module",
   "repository": "github:accodev/rearview",
@@ -12,7 +12,8 @@
     "pi/index.ts",
     "pi/panel.ts",
     "claude/parse.ts",
-    "claude/pane.ts"
+    "claude/stream.ts",
+    "claude/syntax.ts"
   ],
   "pi": {
     "extensions": [

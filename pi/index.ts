@@ -1,28 +1,34 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { visibleWidth, type TUI } from '@earendil-works/pi-tui'
-import { paneLines, type Style, type Tone, type Variant } from '../claude/pane.ts'
-import { endCall, prune, startCall, updateCall, type Tasks } from './panel.ts'
+import { kindOf, ROWS, shadeOf, streamLines, type Kind, type Style, type Tone } from '../claude/stream.ts'
+import { emptyStream, finishCall, prune, startCall, updateCall, view } from './panel.ts'
 
 const WIDGET = 'rearview'
-// The ages in the headers move, and finished tasks leave, with no event.
+// Finished sources leave the legend with no event.
 const TICK_MS = 1_000
 
-export type Settings = { layout: Variant; bashLines: number; agentLines: number }
+export type Settings = { rows: number }
 export function readSettings(raw: unknown): Settings {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const n = (v: unknown, d: number, max: number) => {
-    const x = Math.round(Number(v))
-    return Number.isFinite(x) && x > 0 ? Math.min(max, x) : d
-  }
-  return { layout: o.layout === 'rail' ? 'rail' : 'cards', bashLines: n(o.bashLines, 10, 100), agentLines: n(o.agentLines, 5, 50) }
+  const x = Math.round(Number(o.rows))
+  return { rows: Number.isFinite(x) && x > 0 ? Math.min(50, x) : ROWS }
 }
 
-// Agents are blue in both hosts: Pi's 'mdLink', Claude Code's ansi256(4) and 'suggestion'.
-const TONE = { run: 'warning', agent: 'mdLink', fail: 'error', done: 'success', text: 'text', dim: 'dim' } as const satisfies Record<Tone, string>
+// Pi theme tokens nearest the Claude Code theme keys, so the stream follows the person's theme.
+const TONE = {
+  dbg: 'dim', inf: 'success', wrn: 'warning', err: 'error', crt: 'error', dim: 'dim', text: 'text',
+  handback: 'customMessageLabel', kw: 'syntaxKeyword', str: 'syntaxString', num: 'syntaxNumber', type: 'syntaxType',
+  comment: 'syntaxComment', add: 'toolDiffAdded', del: 'toolDiffRemoved',
+  read: 'mdLink', edit: 'syntaxFunction', bash: 'bashMode', web: 'thinkingHigh',
+} as const satisfies Record<Tone, string>
+// A source takes its kind's token; red stays for errors.
+const KIND = { bg: 'bashMode', fg: 'toolTitle', agent: 'accent', handback: 'customMessageLabel' } as const satisfies Record<Kind, string>
+// pi-tui's theme has no dim attribute: SGR 2 and 22 around the text.
+const faint = (s: string) => `\x1b[2m${s}\x1b[22m`
 
 export default function rearview(pi: ExtensionAPI) {
   let settings = readSettings(undefined)
-  const tasks: Tasks = new Map()
+  const stream = emptyStream()
   let ctx: ExtensionContext | undefined
   let tui: TUI | undefined
   let timer: ReturnType<typeof setInterval> | undefined
@@ -35,32 +41,33 @@ export default function rearview(pi: ExtensionAPI) {
     isShown = false
   }
 
-  // /rearview opens the pane; it stays until /rearview closes it.
-  function open(c: ExtensionContext) {
+  // /rearview turns the stream on; a second /rearview turns it off.
+  function show(c: ExtensionContext) {
     ctx = c
     if (c.mode !== 'tui' || isShown) return
     isShown = true
     c.ui.setWidget(WIDGET, (t, theme) => {
       tui = t
       const style: Style = {
-        fg: (tone, s) => theme.fg(TONE[tone], s),
-        badge: (tone, s) => theme.inverse(theme.bold(theme.fg(TONE[tone], s))),
+        fg: (tone, s) => (tone === 'crt' ? theme.inverse(theme.fg(TONE[tone], s)) : theme.fg(TONE[tone], s)),
+        source: (color, s) => {
+          const text = theme.fg(KIND[kindOf(color)], s)
+          const shade = shadeOf(color)
+          return shade === 1 ? theme.bold(text) : shade === 2 ? faint(text) : text
+        },
         bold: (s) => theme.bold(s),
+        underline: (s) => theme.underline(s),
       }
       return {
         render: (width: number) => {
-          const now = Date.now()
-          prune(tasks, now)
-          const list = [...tasks.values()]
-          const lines = paneLines(list, width, settings.layout, style, { now, bashLines: settings.bashLines, agentLines: settings.agentLines, width: visibleWidth })
-          return list.length ? lines : [...lines, theme.fg('dim', 'No background tasks.')]
+          prune(stream, Date.now())
+          return streamLines(view(stream), width, style, { rows: settings.rows, width: visibleWidth })
         },
         invalidate() {},
       }
     }, { placement: 'aboveEditor' })
     timer ??= setInterval(() => {
-      prune(tasks, Date.now())
-      tui?.requestRender()
+      if (prune(stream, Date.now())) tui?.requestRender()
     }, TICK_MS)
   }
 
@@ -69,40 +76,40 @@ export default function rearview(pi: ExtensionAPI) {
   }
 
   pi.registerCommand('rearview', {
-    description: 'Show or hide the running tool calls and subagents',
+    description: 'Turn the stream of tool calls and subagents on or off',
     handler: async (_args, c) => {
       if (isShown) hide()
-      else open(c)
+      else show(c)
     },
   })
 
   pi.on('session_start', async (_e, c) => {
     ctx = c
     settings = readSettings((pi.getSettings() as Record<string, unknown>).rearview)
-    tasks.clear()
+    stream.tasks.clear()
+    stream.entries = []
     redraw(true)
   })
 
   pi.on('tool_execution_start', async (e) => {
-    startCall(tasks, e.toolCallId, e.toolName, e.args, Date.now())
+    startCall(stream, e.toolCallId, e.toolName, e.args, Date.now())
     redraw(true)
   })
 
   pi.on('tool_execution_update', async (e) => {
-    redraw(updateCall(tasks, e.toolCallId, e.partialResult, settings, Date.now()))
+    redraw(updateCall(stream, e.toolCallId, e.partialResult, Date.now()))
   })
 
   pi.on('tool_execution_end', async (e) => {
     const now = Date.now()
-    // The final result can carry the subagents' last state.
-    updateCall(tasks, e.toolCallId, e.result, settings, now)
-    endCall(tasks, e.toolCallId, e.isError, now)
-    prune(tasks, now)
+    finishCall(stream, e.toolCallId, e.result, e.isError, now)
+    prune(stream, now)
     redraw(true)
   })
 
   pi.on('session_shutdown', async () => {
     hide()
-    tasks.clear()
+    stream.tasks.clear()
+    stream.entries = []
   })
 }
