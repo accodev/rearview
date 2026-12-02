@@ -101,8 +101,18 @@ function outputEntries(t: PiTask, text: string, result: unknown, now: number): E
 }
 
 // The bash tool's final text adds a truncation note and the exit status after a blank line.
-const EXIT = /\n*Command exited with code (\d+)\s*$/
-const NOTE = /\n*\[Showing [^\]]*\]\s*$/
+// Found with lastIndexOf, then matched anchored: a regex that scans from each `\n` is quadratic.
+const EXIT = /^Command exited with code (\d+)\s*$/
+const NOTE = /^\[Showing [^\]]*\]\s*$/
+// The text before the last `marker` and what the anchored `re` read after it, newlines before it cut.
+function tailMatch(text: string, marker: string, re: RegExp): { head: string; m: RegExpExecArray } | undefined {
+  const at = text.lastIndexOf(marker)
+  const m = at < 0 ? null : re.exec(text.slice(at))
+  if (!m) return undefined
+  let end = at
+  while (end > 0 && text[end - 1] === '\n') end--
+  return { head: text.slice(0, end), m }
+}
 
 const SUB_STATUS: Record<string, Status> = { pending: 'running', running: 'running', completed: 'done', failed: 'failed', aborted: 'killed' }
 
@@ -160,12 +170,12 @@ export function finishCall(s: Stream, id: string, result: unknown, isError: bool
   if (subagents(result)) changed = updateCall(s, id, result, now)
   else if (call && call.status === 'running') {
     let text = resultText(result)
-    const code = EXIT.exec(text)
+    const code = tailMatch(text, 'Command exited with code ', EXIT)
     if (code) {
-      exit = Number(code[1])
-      text = text.slice(0, code.index)
+      exit = Number(code.m[1])
+      text = code.head
     }
-    text = text.replace(NOTE, '')
+    text = tailMatch(text, '[Showing ', NOTE)?.head ?? text
     if (call.streams && text !== '(no output)') changed = add(s, outputEntries(call, text.endsWith('\n') ? text : `${text}\n`, result, now))
     call.partial = ''
   }

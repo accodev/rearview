@@ -441,3 +441,26 @@ test('JSON and SQL detection skip log prefixes and lone keywords; a pipe reads i
   assert.equal(langOfCommand('cat a.ts | less'), 'ts')
   assert.equal(langOfCommand('cat a.ts b.py'), 'ts')
 })
+
+test('a long run of newlines before the exit line is read fast', () => {
+  const s = emptyStream()
+  startCall(s, 'n', 'bash', { command: 'make' }, 0)
+  updateCall(s, 'n', text('a\n'), 0)
+  const t0 = performance.now()
+  finishCall(s, 'n', text('\n'.repeat(50_000) + 'x'), true, 10)
+  finishCall(s, 'm', text('\n'.repeat(50_000) + 'x'), true, 10)
+  const ms = performance.now() - t0
+  assert.ok(ms < 50, `${ms} ms`)
+  startCall(s, 'e', 'bash', { command: 'make' }, 0)
+  updateCall(s, 'e', text(''), 0)
+  finishCall(s, 'e', text('ok\n\n[Showing lines 1-1]\n\nCommand exited with code 3'), true, 10)
+  assert.equal(s.tasks.get('e')!.exit, 3)
+})
+
+test('the C# frame test is fast on repeated frame fragments', () => {
+  const line = '  at A(' + ' at .() in '.repeat(5_000)
+  const t0 = performance.now()
+  langOfLine(line)
+  const ms = performance.now() - t0
+  assert.ok(ms < 50, `${ms} ms`)
+})

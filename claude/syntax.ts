@@ -31,7 +31,8 @@ export function langOfCommand(command: string): Lang | undefined {
 // Each test reads one line alone: a dev server's one JSON line does not make its next lines JSON.
 export function langOfLine(line: string): Lang | undefined {
   if (/^\s*File "[^"]+", line \d+/.test(line)) return 'py'
-  if (/^\s+at [\w.<>`[\]]+\(.*\) in .+:line \d+/.test(line)) return 'cs'
+  // Three separate tests: one regex with `.*` and `.+` between them backtracks quadratically.
+  if (/^\s+at [\w.<>`[\]]+\(/.test(line) && line.includes(') in ') && /:line \d/.test(line)) return 'cs'
   if (/^(?:panic: |goroutine \d+ \[)/.test(line)) return 'go'
   // A log prefix (`[1/4]`, `[0]`, `[2024-05-01 …]`) also opens with `[`: JSON holds a quote and ends a value.
   if (/^\s*[{[]/.test(line) && line.includes('"') && /[}\],]\s*$/.test(line)) return 'json'
