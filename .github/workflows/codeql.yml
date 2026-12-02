@@ -18,6 +18,8 @@ jobs:
     permissions:
       # Uploads the results to code scanning.
       security-events: write
+      # Job permissions replace the workflow's: without this the checkout of a private repo fails.
+      contents: read
     strategy:
       fail-fast: false
       matrix:

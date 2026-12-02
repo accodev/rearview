@@ -4,7 +4,10 @@
   "description": "The last lines of each background shell and subagent, beside the chat, for Claude Code and Pi.",
   "license": "MIT",
   "type": "module",
-  "repository": "github:accodev/rearview",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/accodev/rearview.git"
+  },
   "keywords": [
     "pi-package"
   ],
