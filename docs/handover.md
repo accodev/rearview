@@ -1,6 +1,6 @@
 # rearview: design
 
-rearview is a Claude Code mod and a Pi extension. It adds a pane beside the chat with the last lines of output from each background shell and subagent of the current session, updated while they run. It saves opening `/tasks` or a second terminal.
+rearview is a Claude Code mod and a Pi extension. It streams the output of each background shell and subagent of the current session into one log in the band above the prompt, updated while they run. It saves opening `/tasks` or a second terminal.
 
 ## Sources
 
@@ -47,7 +47,7 @@ Do not hook `tool.call` or `tool.run` on Bash. The types say a hook that may mat
 ### Subagents
 
 - `$.agent.list()` gives each subagent with `id`, `description`, `type`, `status`, `taskStatus`, `label`, `startTime`. Show those with `taskStatus` `running` (and `pending`).
-- `$.session.messages({ agentId, last: max(20, agentLines * 3) })` gives the subagent's own rows. Each assistant row's `toolUses` becomes one line, `Tool arg` (`Bash npm test`, `Read src/a.ts`). Its prose stays out: the tail is tool calls only. Keep the last 5.
+- `$.session.messages({ agentId, last: 40 })` gives the subagent's own rows. Each assistant row's `toolUses` becomes one stream row, `Tool arg` (`Bash npm test`, `Read src/a.ts`), the tool name bold in its colour. Its prose stays out: the rows are tool calls only. Each tool_use_id is logged once.
 - This needs no JSONL parsing and no output file. The handover's plan to parse the agent's `.output` JSONL is dropped.
 
 ### Reading the transcript cheaply
@@ -60,43 +60,41 @@ Do not hook `tool.call` or `tool.run` on Bash. The types say a hook that may mat
 
 - Every tick, `$.fs.stat(path)`. Read only `[seen, size)`. On the first read take at most the last 64 KiB.
 - A size below `seen` means the file was truncated: start from 0.
-- Keep a partial last line until its newline arrives, then keep the last N complete lines plus the partial one.
+- Keep a partial last line until its newline arrives; each complete line becomes a stream row. The partial line goes out with the end row.
 - A read over 4 MiB is split into ranges.
 - Strip ANSI escapes and `\r` progress overwrites (keep the text after the last `\r` of a line).
 
-## Claude Code: the pane
+## Claude Code: the stream
 
-- Pane id `rearview`, title `Rearview`. `/rearview` opens it; it never opens by itself. Setting `layout` picks `cards` or `rail` (`claude/pane.ts`).
-- Timer: `$.clock.every(pollMs)`, default 1500. `$.ui.invalidate('ui.render')` only when a line changed.
-- Each task: a header with kind (`bash` or the agent type), ID or description, and age (`12s`, `3m 5s`, `1h 2m`), then its last lines: 10 for a shell (`bashLines`), 5 for a subagent (`agentLines`). Lines are cut to the pane's `bodyColumns`.
-- A finished task stays 30 s, dim, with its non-zero exit code (`exit 1`, from the notification's summary) or its status (`done`, `failed`, `killed`), then leaves.
-- At most 10 tasks, running ones first, then the newest, drawn in start order; the rest show as one dim `+N more` row. The pane scrolls, so it has no row cap. Pi caps its widget at 40 rows too.
-- No task: the pane shows one dim line, `No background tasks.`
+- The stream is a row of the `AbovePrompt` band (`ui.render` on `{ component: 'AbovePrompt' }`). `/rearview` turns it on and off (`$.state` atom `isOn`, off by default). Off, or while `hasSurvey`, the hook passes.
+- An `AbovePromptList` hook moves rearview's row last. The band is shared with other mods (pullywog, hairline), and a rewrite may only reorder the rows it was handed.
+- Rows: a dim dashed rule (`╌`) across the full width, the title row (`rearview`, the sources in their colours), then the newest `rows` entries (default 10), never more than `maxRows - 2`. Each row is `HH:MM:SS.mmm`, the source tag, the line, cut to `bodyColumns`.
+- The time is when rearview first read the line: output files carry no times.
+- Levels: `DBG`/`DEBUG`, `INF`/`INFO`, `WRN`/`WARN`/`WARNING`, `ERR`/`ERROR`, `CRT`/`CRIT`/`CRITICAL`/`FATAL`, a word of its own. A bare word counts only in capitals; a marked one in any case: `[warn]`, `level=error`, `error:` at the line's start. Only the word takes the colour, bold, from theme keys: inactive, success, warning, error, inverse error.
+- A task's end is one dim row: `── <command> exited <code> after <age> ──`, or `done`/`failed`/`killed` when the code is 0 or unknown. The code comes from the notification's summary.
+- A finished task's source stays in the title row 30 s, then leaves. No source: `No background tasks.`
+- Collapsed (`isCollapsed`), the tree is not on screen: `$.ui.status` takes the ticker, `rearview <time> <tag> <line> · 2 ERR 1 CRT`. Expanded or off, the status is cleared.
+- Paused (the band scrolled up) is not built. The band does report `scroll.offset`, but rearview never draws more than `maxRows` rows, so its row never scrolls and the offset stays 0. With nothing to pause, the title row shows no `● follow` either.
+- Foreground Bash: the 2.1.333 mod API sends no live output of a foreground call (`ToolProgress` carries only the ctrl+b hint), and a `tool.call` or `tool.run` hook on Bash is forbidden. So rearview logs the call when its tool_result reaches the transcript: one source `fg:<tool_use_id>`, the last 20 lines of `stdout` then `stderr` (the result text when the record is absent), then the end row. `Exit code N` in the text gives the code. Transcript rows carry no times, so the end row names no age. Calls moved to the background (`run_in_background`, a start line, `backgroundTaskId`) stay out. The logged IDs live in the `$.state` atom `foreground` (newest 200), so a reload logs none twice.
+- Buffer: the newest 200 entries across all sources (`$.state` atom `log`).
+- Timer: `$.clock.every(pollMs)`, default 1500. An atom write redraws the band.
 - State the drawing reads goes in `$.state` atoms with a `shape` tag (a hot reload keeps `$.state` and drops module variables). Declare them in `types/index.d.ts`.
 
 ## Pi
 
 Pi 1.6.0 has no background shells and no subagents. Its README says it "skips features like sub-agents and plan mode". Its bash tool has no background mode.
 
-Pi does stream running tool output: `tool_execution_start`, `tool_execution_update` (`partialResult`) and `tool_execution_end`, interleaved across tools in parallel tool mode. The Pi extension shows the same panel for the tool calls that are running: a widget above the editor (`ctx.ui.setWidget`) with each call's header (tool, first argument, age) and its last 10 lines. `/rearview` shows the widget and a second `/rearview` hides it; idle, it shows `No background tasks.`
+Pi does stream running tool output: `tool_execution_start`, `tool_execution_update` (`partialResult`) and `tool_execution_end`, interleaved across tools in parallel tool mode. The Pi extension draws the same stream for the tool calls: a widget above the editor (`ctx.ui.setWidget`). A bash partial result holds the whole output from its first line, cut to its last 2,000 lines or 50 KB; `details.truncation` then gives `totalLines` and `outputLines`. The extension counts the lines it logged and logs only those past that count. The final result logs only for a tool that sent partial results, and its `Command exited with code N` gives the end row's exit code. `/rearview` shows the widget and a second `/rearview` hides it; idle, it shows `No background tasks.` Pi has no band to collapse, so no ticker.
 
-Pi subagents come from extensions. A tool call whose partial result carries `details.results` (the `subagent` tool of Pi's `examples/extensions/subagent`, which streams `makeDetails([currentResult])` through `onUpdate`) shows one task per result: kind the agent's name, title the task's first line, tail its `toolCall` parts as `tool arg`. `pending` and `running` show as running, `completed` as done, `failed` as failed, `aborted` as killed.
+Pi subagents come from extensions. A tool call whose partial result carries `details.results` (the `subagent` tool of Pi's `examples/extensions/subagent`, which streams `makeDetails([currentResult])` through `onUpdate`) logs one source per result: tag the agent's name, title the task's first line, rows its new `toolCall` parts as `tool arg`, and its last assistant text as a `handback:` row. `pending` and `running` show as running, `completed` as done, `failed` as failed, `aborted` as killed.
 
 The AGENTS.md parity rule names the missing host API: Pi 1.6.0 has no background task list and no subagent API.
 
 ## Names
 
-| Name | What it is |
-|---|---|
-| pane | rearview's panel beside the chat (Claude Code) or the widget above the editor (Pi) |
-| task | one background shell or subagent (Claude Code), or one running tool call (Pi) |
-| header | a task's first row: kind, ID or description, age, status |
-| tail | a task's last lines under its header |
-| start line | the tool result text that names a background shell's ID and output file |
-| notification | the `<task-notification>` user message that ends a background shell |
-| linger | the 30 s a finished task stays, dim |
+The names are in `AGENTS.md`.
 
 ## Open items
 
 - Windows: the paths come from the transcript, so no Windows path code is needed. Check on the laptop that the start line names a path `$.fs` reads.
-- Remote sessions (`isWorkspaceRemote`): the output file lives on the other machine. Show the header without a tail.
+- Remote sessions (`isWorkspaceRemote`): the output file lives on the other machine. Show the source with no rows.
