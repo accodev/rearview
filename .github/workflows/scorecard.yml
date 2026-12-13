@@ -18,6 +18,8 @@ jobs:
     permissions:
       # The OIDC token proves to api.scorecard.dev that this repo's workflow sent the results.
       id-token: write
+      # Job permissions replace the workflow's: without this the checkout of a private repo fails.
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
