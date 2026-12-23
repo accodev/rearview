@@ -4,7 +4,7 @@ rearview is a Claude Code mod and a Pi extension. It streams the output of each 
 
 ## Feature parity: the first rule
 
-rearview does the same in every agent it supports: Claude Code (`claude/`) and Pi (`pi/`). A change to what it shows or does lands in both in the same PR, with tests in each. A PR that changes one agent alone does not merge. A host that cannot do a feature at all is the only exception, and the PR names the missing host API. Pi 1.6.0 has no background task list and no subagent API: its bash tool has no background mode. The Pi extension streams the tool calls instead, from `tool_execution_start`, `tool_execution_update` and `tool_execution_end`. A tool call whose partial result has `details.results` (the Pi example extension's `subagent` tool) logs one source per result.
+rearview does the same in every agent it supports: Claude Code (`claude/`) and Pi (`pi/`). A change to what it shows or does lands in both in the same PR, with tests in each. A PR that changes one agent alone does not merge. A host that cannot do a feature at all is the only exception, and the PR names the missing host API. Pi 1.10.0 has no background task list and no subagent API: its bash tool has no background mode. The Pi extension streams the tool calls instead, from `tool_execution_start`, `tool_execution_update` and `tool_execution_end`. A tool call whose partial result has `details.results` (the Pi example extension's `subagent` tool) logs one source per result.
 
 ## Names
 
