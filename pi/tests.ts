@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { visibleWidth } from '@earendil-works/pi-tui'
 import { cleanLine, parseNotification, parseStart } from '../claude/parse.ts'
 import { codeSpans, langOfCommand, langOfLine } from '../claude/syntax.ts'
